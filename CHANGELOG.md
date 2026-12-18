@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.29.5] - Unreleased
+
+### Security
+
+- Require Node 26.15.1 or later on Node 26 for CVE-2026-143945. Upgrade the host and restart Pi. The supported Node 22 and 24 minimums are unchanged.
+- Upgrade LinkeDOM to 0.18.15 so both HTML extraction paths share the patched `css-what` 8.1.0 in the lockfile.
+
 ## [0.29.4] - 2026-11-13
 
 ### Fixed
