@@ -35,4 +35,4 @@ Operators must upgrade the actual Node executable hosting Pi, then restart that 
 
 Do not disclose credentials, private URLs, or personal data in a public issue. Report a suspected vulnerability through the repository's private GitHub security reporting channel when available, or contact the maintainers privately with a minimal reproduction, affected version, and impact. Allow time for a fix before public disclosure.
 
-To remove the package and its package-owned data, uninstall version `0.29.5` from the host runtime and remove the settings file plus `$PI_CODING_AGENT_DIR/cache/pi-web-access/`. The external tlh pin and obsolete curator/search documentation are intentionally a separate post-publication follow-up and are not changed by this repository release.
+To remove the package and its package-owned data, uninstall version `0.29.5` from the host runtime and remove the settings file plus `$PI_CODING_AGENT_DIR/cache/pi-web-access/`.
