@@ -8,7 +8,7 @@ Only Exa search and bounded local URL extraction are included. The package regis
 
 Use stable Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.15.1+ (26.x)**. Other release lines and prereleases are unsupported. If you use Node 26, upgrade the host and restart Pi before using web access.
 
-Published versions through 0.29.4 still accept affected Node 26 runtimes. The following command targets the security update. Use it once 0.29.5 is published and verified. Keep the host patched independently of the extension.
+Versions through 0.29.4 still accept affected Node 26 runtimes. Keep the host patched independently of the extension. Use this command to install the security update in a compatible isolated profile.
 
 ```bash
 pi install npm:@diegopetrucci/pi-web-access@0.29.5
@@ -112,8 +112,8 @@ Unset `PI_CODING_AGENT_DIR` or remove the extension through the host runtime if 
 
 ## Release handoff
 
-Use `tlh-v0.29.5` for the release workflow. After publication, verify the npm tarball's provenance and test its runtime checks in an isolated profile. Confirm registration and remote requests reject a simulated Node 26.15.0 before network access and accept 26.15.1. Check that a clean install passes the runtime audit.
+The [release workflow](https://github.com/diegopetrucci/pi-web-access/actions/runs/50367514408) published [`@diegopetrucci/pi-web-access@0.29.5`](https://www.npmjs.com/package/@diegopetrucci/pi-web-access/v/0.29.5) from the signed [`tlh-v0.29.5`](https://github.com/diegopetrucci/pi-web-access/tree/tlh-v0.29.5) tag with npm provenance.
 
-Only after verification, update the install instructions and the external TLH pin to `@diegopetrucci/pi-web-access@0.29.5` in a separate follow-up. Correct the obsolete curator and search documentation there as well.
+The [TLH extension manifest](https://github.com/diegopetrucci/the-last-harness/blob/main/config/default-extensions.json) selects the version bundled with TLH.
 
 See [`SECURITY.md`](SECURITY.md) for reporting guidance and the [repository release procedure](https://github.com/diegopetrucci/pi-web-access/blob/main/docs/RELEASING.md) for the trusted-publishing handoff.
