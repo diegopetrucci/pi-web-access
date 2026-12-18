@@ -14,7 +14,7 @@ The only supported settings are `exaApiKey`, `fetch.timeout` (1–120 seconds, d
 
 ## Runtime security requirements
 
-Use stable Node.js 22.23.4+ within 22.x, 24.22.1+ within 24.x, or 26.12.1+ within 26.x. Other branches and prereleases are unsupported. Registration and the shared remote-request boundary reject unsupported runtimes, including when a custom fetch implementation is supplied.
+Use stable Node.js 22.23.4+ within 22.x, 24.22.1+ within 24.x, or 26.15.1+ within 26.x. Node 26.15.1 fixes the JSON parser vulnerability [CVE-2026-143945](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability). Other branches and prereleases are unsupported. Registration and the shared remote-request boundary reject unsupported runtimes, including when a custom fetch implementation is supplied.
 
 These floors include the [October 2026 Node security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases), including CVE-2026-111497 in the native Brotli decoder and the [eMudhra CA update](https://emudhra.we-have-a-problem.com/). A permitted public server can return a Brotli response; SSRF checks, output limits, an npm dependency update, and `Accept-Encoding: identity` cannot replace a patched Node runtime. Undici must also be at least 8.12.2 for its separate TLS and response-handling fixes.
 
