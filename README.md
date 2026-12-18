@@ -6,13 +6,15 @@ Only Exa search and bounded local URL extraction are included. The package regis
 
 ## Install
 
-In the compatible upstream Pi coding-agent runtime:
+Use stable Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.15.1+ (26.x)**. Other release lines and prereleases are unsupported. If you use Node 26, upgrade the host and restart Pi before using web access.
+
+The published version below still accepts Node 26.12.1 through 26.15.0. The source in this branch rejects those versions at registration and before each remote request. Keep the host patched independently of the extension, and update this pin once a release with that check has been verified.
 
 ```bash
 pi install npm:@diegopetrucci/pi-web-access@0.29.3
 ```
 
-Requires stable Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.15.1+ (26.x)**. Other release lines and prereleases are unsupported. Extension registration and every remote request fail closed on unsupported runtimes. Set an absolute profile path before using any tool:
+Set an absolute profile path before using any tool.
 
 ```bash
 export PI_CODING_AGENT_DIR=/absolute/path/to/tlh-profile
