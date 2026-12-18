@@ -81,9 +81,18 @@ test("release audits runtime dependencies before package verification and publis
 	assert.ok(audit < publish);
 });
 
-test("npm package contains only the v0.29.4 runtime and release allowlist", () => {
+test("the install command, release tag and downstream pin match the manifest", () => {
+	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+	const handoff = readme.split("## Release handoff")[1];
+	const target = `${packageJson.name}@${packageJson.version}`;
+	assert.ok(readme.includes(`pi install npm:${target}\n`));
+	assert.ok(handoff.includes(`\`tlh-v${packageJson.version}\``));
+	assert.ok(handoff.includes(`\`${target}\``));
+});
+
+test("npm package contains only the reviewed runtime and release allowlist", () => {
 	assert.equal(packageJson.name, "@diegopetrucci/pi-web-access");
-	assert.equal(packageJson.version, "0.29.4");
+	assert.equal(packageJson.version, "0.29.5");
 	assert.deepEqual(packageJson.files, EXPECTED_ALLOWLIST);
 
 	const pack = npmPackDryRun();

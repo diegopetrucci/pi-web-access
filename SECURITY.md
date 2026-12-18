@@ -2,7 +2,7 @@
 
 ## Scope
 
-`@diegopetrucci/pi-web-access@0.29.3` is a The Last Harness selective port with exactly three tools: `web_search`, `fetch_content`, and `get_search_content`. It is based on upstream `nicobailon/pi-web-access@192ac18`, not a claim of upstream v0.29.0 feature parity.
+`@diegopetrucci/pi-web-access@0.29.5` is a The Last Harness selective port with exactly three tools: `web_search`, `fetch_content`, and `get_search_content`. It is based on upstream `nicobailon/pi-web-access@192ac18`, not a claim of upstream v0.29.0 feature parity.
 
 All tool use requires `PI_CODING_AGENT_DIR` to be an absolute path. The only package settings path is:
 
@@ -14,7 +14,7 @@ The only supported settings are `exaApiKey`, `fetch.timeout` (1–120 seconds, d
 
 ## Runtime security requirements
 
-Use stable Node.js 22.23.4+ within 22.x, 24.22.1+ within 24.x, or 26.12.1+ within 26.x. Other branches and prereleases are unsupported. Registration and the shared remote-request boundary reject unsupported runtimes, including when a custom fetch implementation is supplied.
+Use stable Node.js 22.23.4+ within 22.x, 24.22.1+ within 24.x, or 26.15.1+ within 26.x. Node 26.15.1 fixes the JSON parser vulnerability [CVE-2026-143945](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability). Other branches and prereleases are unsupported. Starting with 0.29.5, registration and the shared remote-request boundary reject unsupported runtimes, including when a custom fetch implementation is supplied.
 
 These floors include the [October 2026 Node security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases), including CVE-2026-111497 in the native Brotli decoder and the [eMudhra CA update](https://emudhra.we-have-a-problem.com/). A permitted public server can return a Brotli response; SSRF checks, output limits, an npm dependency update, and `Accept-Encoding: identity` cannot replace a patched Node runtime. Undici must also be at least 8.12.2 for its separate TLS and response-handling fixes.
 
@@ -35,4 +35,4 @@ Operators must upgrade the actual Node executable hosting Pi, then restart that 
 
 Do not disclose credentials, private URLs, or personal data in a public issue. Report a suspected vulnerability through the repository's private GitHub security reporting channel when available, or contact the maintainers privately with a minimal reproduction, affected version, and impact. Allow time for a fix before public disclosure.
 
-To remove the package and its package-owned data, uninstall version `0.29.3` from the host runtime and remove the settings file plus `$PI_CODING_AGENT_DIR/cache/pi-web-access/`. The external tlh pin and obsolete curator/search documentation are intentionally a separate post-publication follow-up and are not changed by this repository release.
+To remove the package and its package-owned data, uninstall version `0.29.5` from the host runtime and remove the settings file plus `$PI_CODING_AGENT_DIR/cache/pi-web-access/`. The external tlh pin and obsolete curator/search documentation are intentionally a separate post-publication follow-up and are not changed by this repository release.

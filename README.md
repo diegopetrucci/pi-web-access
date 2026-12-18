@@ -1,18 +1,20 @@
 # The Last Harness Web Access
 
-`@diegopetrucci/pi-web-access@0.29.3` is a **The Last Harness (tlh)** selective fork for the compatible upstream Pi coding-agent runtime. It is a security and token-efficiency port based on upstream `nicobailon/pi-web-access@192ac18` (the upstream v0.29.0 release-preparation commit). It is **not** feature parity with upstream v0.29.0.
+`@diegopetrucci/pi-web-access@0.29.5` is a **The Last Harness (tlh)** selective fork for the compatible upstream Pi coding-agent runtime. It is a security and token-efficiency port based on upstream `nicobailon/pi-web-access@192ac18` (the upstream v0.29.0 release-preparation commit). It is **not** feature parity with upstream v0.29.0.
 
 Only Exa search and bounded local URL extraction are included. The package registers exactly three tools, requires an isolated `PI_CODING_AGENT_DIR`, and does not provide the broader upstream provider, media, repository, browser-cookie, curator, or summary workflows.
 
 ## Install
 
-In the compatible upstream Pi coding-agent runtime:
+Use stable Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.15.1+ (26.x)**. Other release lines and prereleases are unsupported. If you use Node 26, upgrade the host and restart Pi before using web access.
+
+Published versions through 0.29.4 still accept affected Node 26 runtimes. The following command targets the security update. Use it once 0.29.5 is published and verified. Keep the host patched independently of the extension.
 
 ```bash
-pi install npm:@diegopetrucci/pi-web-access@0.29.3
+pi install npm:@diegopetrucci/pi-web-access@0.29.5
 ```
 
-Requires stable Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.12.1+ (26.x)**. Other release lines and prereleases are unsupported. Extension registration and every remote request fail closed on unsupported runtimes. Set an absolute profile path before using any tool:
+Set an absolute profile path before using any tool.
 
 ```bash
 export PI_CODING_AGENT_DIR=/absolute/path/to/tlh-profile
@@ -99,7 +101,7 @@ This release does not register or ship `code_search`, `source_check`, aliases, c
 
 ## Remove or undo
 
-To undo the installation, remove `@diegopetrucci/pi-web-access@0.29.3` from the compatible host runtime using its package manager. Then remove only the package-owned profile data if it is no longer needed:
+To undo the installation, remove `@diegopetrucci/pi-web-access@0.29.5` from the compatible host runtime using its package manager. Then remove only the package-owned profile data if it is no longer needed:
 
 ```bash
 rm -f "$PI_CODING_AGENT_DIR/extensions/pi-web-access/settings.json"
@@ -110,6 +112,8 @@ Unset `PI_CODING_AGENT_DIR` or remove the extension through the host runtime if 
 
 ## Release handoff
 
-The intended tag is `tlh-v0.29.3`. This repository does not change the external tlh repository, its package pin, or its obsolete curator/search documentation. After publication, update that external repository in a separately authorized follow-up to pin `@diegopetrucci/pi-web-access@0.29.3` and remove or correct those obsolete docs.
+Use `tlh-v0.29.5` for the release workflow. After publication, verify the npm tarball's provenance and test its runtime checks in an isolated profile. Confirm registration and remote requests reject a simulated Node 26.15.0 before network access and accept 26.15.1. Check that a clean install passes the runtime audit.
+
+Only after verification, update the install instructions and the external TLH pin to `@diegopetrucci/pi-web-access@0.29.5` in a separate follow-up. Correct the obsolete curator and search documentation there as well.
 
 See [`SECURITY.md`](SECURITY.md) for reporting guidance and the [repository release procedure](https://github.com/diegopetrucci/pi-web-access/blob/main/docs/RELEASING.md) for the trusted-publishing handoff.

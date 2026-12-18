@@ -1,9 +1,9 @@
-// October 2026 security floors. Keep package engines, CI, and docs aligned.
+// Node 26.15.1 fixes CVE-2026-143945. Keep package engines, CI, and docs aligned.
 // Restrict support to reviewed release lines; a newer major is not proof of a fix.
 const MINIMUM_RELEASES = new Map([
 	[22, [23, 4]],
 	[24, [22, 1]],
-	[26, [12, 1]],
+	[26, [15, 1]],
 ]);
 
 export function isSupportedNodeVersion(version: string): boolean {
@@ -18,8 +18,8 @@ export function isSupportedNodeVersion(version: string): boolean {
 export function assertSupportedNodeRuntime(): void {
 	if (!isSupportedNodeVersion(process.versions.node)) {
 		throw new Error(
-			`pi-web-access requires stable Node.js 22.23.4+ (22.x), 24.22.1+ (24.x), or 26.12.1+ (26.x); found ${process.versions.node}. ` +
-			"Upgrade the host Node runtime for the October 2026 security and eMudhra CA fixes before using web access.",
+			`pi-web-access requires stable Node.js 22.23.4+ (22.x), 24.22.1+ (24.x), or 26.15.1+ (26.x); found ${process.versions.node}. ` +
+			"Upgrade the host Node runtime and restart it before using web access.",
 		);
 	}
 }
