@@ -63,6 +63,7 @@ The settings file is optional; the absolute `PI_CODING_AGENT_DIR` is not. Settin
     "timeout": 30
   },
   "fetchContent": {
+    "preferMarkdown": false,
     "domainPolicy": {
       "allow": ["docs.example.com"],
       "deny": ["private.example.com"]
@@ -75,6 +76,7 @@ The settings file is optional; the absolute `PI_CODING_AGENT_DIR` is not. Settin
 - `exaApiKey` is a non-empty Exa API key. Precedence is isolated `exaApiKey`, then `EXA_API_KEY`, then keyless Exa MCP. An empty setting falls through to the environment; invalid values fail closed.
 - `fetch.timeout` is an integer number of seconds from 1 through 120; the default is 30. It is the outbound request and extraction timeout.
 - `fetchContent.domainPolicy` contains optional hostname arrays `allow` and `deny`. An `allow` list restricts fetches to matching domains; `deny` wins, and subdomains match. Wildcards are not accepted. This policy applies to `fetch_content`, not Exa's fixed provider endpoints.
+- `fetchContent.preferMarkdown` is a boolean, off by default. When `true`, `fetch_content` asks servers for Markdown first. Sites that support it return their own Markdown, which can preserve headings and code samples that readable extraction drops. That Markdown is often 1.5-2.4x larger than readable extraction and may begin with front matter, including site-written agent instructions. There is no second request if the Markdown is short.
 - `maxInlineContentChars` is an integer from 512 through 30,000; the default is 12,000. It bounds inline fetch and retrieval pages.
 
 No other configuration keys, custom provider endpoints, credential commands, or proxy settings are supported.

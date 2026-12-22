@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in `fetchContent.preferMarkdown` setting asks servers for Markdown first via the `Accept` header. Inspired by [nicobailon/pi-web-access#497](https://github.com/nicobailon/pi-web-access/pull/497); off by default and, unlike upstream, never re-fetches short Markdown.
+
 ### Fixed
 
 - Tool failures now set `isError: true` (including searches where every query failed and multi-URL fetches where every URL failed); zero-result searches and partial successes are unchanged. Ports [nicobailon/pi-web-access#514](https://github.com/nicobailon/pi-web-access/pull/514) and [#504](https://github.com/nicobailon/pi-web-access/pull/504).

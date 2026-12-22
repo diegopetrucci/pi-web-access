@@ -191,6 +191,15 @@ export function getFetchTimeoutMs(settings: WebSettings = readSettings()): numbe
 	return (fetchSettings.timeout as number) * 1000;
 }
 
+export function getPreferMarkdown(settings: WebSettings = readSettings()): boolean {
+	const preferMarkdown = getFetchContentSettings(settings)?.preferMarkdown;
+	if (preferMarkdown === undefined) return false;
+	if (typeof preferMarkdown !== "boolean") {
+		throw settingsError("fetchContent.preferMarkdown must be a boolean");
+	}
+	return preferMarkdown;
+}
+
 export function configuredSecrets(settings: WebSettings = readSettings()): string[] {
 	const values = [getConfiguredExaApiKey(settings), normalizedString(process.env.EXA_API_KEY, 4096)];
 	return [...new Set(values.filter((value): value is string => !!value))];
