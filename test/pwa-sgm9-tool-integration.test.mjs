@@ -128,11 +128,11 @@ test("web_search prepares only valid JSON-string arrays before schema validation
 	for (const value of [
 		{ queries: ["one"], domainFilter: ["example.com"] },
 		{ queries: "one", domainFilter: "example.com" },
-		{ queries: "[malformed]", domainFilter: "[malformed]" },
 		{ queries: "[1]", domainFilter: '["example.com", 1]' },
 	]) {
 		assert.equal(prepare(value), value);
 	}
+	assert.throws(() => prepare({ queries: "[malformed]" }), /queries must be an array of strings/);
 
 	for (const [label, value] of [
 		["more than four queries", { queries: JSON.stringify(["one", "two", "three", "four", "five"]) }],

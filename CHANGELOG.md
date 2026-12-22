@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - Readable fetch retries with Defuddle when Readability keeps under half of a page's visible text, using the result only if it is clearly more complete. Ports [#678](https://github.com/nicobailon/pi-web-access/pull/678).
 - Keyless Exa MCP treats `_meta["ai.exa/rateLimited"]` results as rate limits, and retries HTTP 429 up to twice when `Retry-After` is 5 seconds or less (each retry uses one request operation); otherwise it fails immediately with the fixed rate-limit message. Ports [nicobailon/pi-web-access#648](https://github.com/nicobailon/pi-web-access/pull/648) and [#781](https://github.com/nicobailon/pi-web-access/pull/781).
 - Fetched pages written to the disk cache are read back from disk instead of held in memory; only a failed cache write keeps content in memory, and an evicted cache file reads as missing. Ports [nicobailon/pi-web-access#714](https://github.com/nicobailon/pi-web-access/pull/714).
+- `web_search` rejects `queries` or `domainFilter` strings that start with `[` but are not valid JSON, instead of letting the host wrap them into a single literal item. Ports [nicobailon/pi-web-access#543](https://github.com/nicobailon/pi-web-access/pull/543).
 
 ## [0.29.5] - 2026-12-18
 

@@ -8,14 +8,17 @@ export function prepareWebSearchArguments(args: unknown): unknown {
 	for (const key of STRINGIFIED_ARRAY_KEYS) {
 		const value = input[key];
 		if (typeof value !== "string" || !value.trim().startsWith("[")) continue;
+		let parsed: unknown;
 		try {
-			const parsed: unknown = JSON.parse(value);
-			if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
-				output ??= { ...input };
-				output[key] = parsed;
-			}
+			parsed = JSON.parse(value);
 		} catch {
-			// Leave malformed compatibility inputs for normal schema validation.
+			// The host coerces a single value into an array during validation, so a malformed
+			// JSON array string would silently become one literal item. Reject it here instead.
+			throw new Error(`${key} must be an array of strings; the given value is not valid JSON`);
+		}
+		if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
+			output ??= { ...input };
+			output[key] = parsed;
 		}
 	}
 	return output ?? args;
