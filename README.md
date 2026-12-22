@@ -1,6 +1,6 @@
 # The Last Harness Web Access
 
-`@diegopetrucci/pi-web-access@0.29.5` is a **The Last Harness (tlh)** selective fork for the compatible upstream Pi coding-agent runtime. It is a security and token-efficiency port based on upstream `nicobailon/pi-web-access@192ac18` (the upstream v0.29.0 release-preparation commit). It is **not** feature parity with upstream v0.29.0.
+`@diegopetrucci/pi-web-access@0.29.6` is a **The Last Harness (tlh)** selective fork for the compatible upstream Pi coding-agent runtime. It is a security and token-efficiency port based on upstream `nicobailon/pi-web-access@192ac18` (the upstream v0.29.0 release-preparation commit). It is **not** feature parity with upstream v0.29.0.
 
 Only Exa search and bounded local URL extraction are included. The package registers exactly three tools, requires an isolated `PI_CODING_AGENT_DIR`, and does not provide the broader upstream provider, media, repository, browser-cookie, curator, or summary workflows.
 
@@ -8,10 +8,10 @@ Only Exa search and bounded local URL extraction are included. The package regis
 
 Use stable Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.15.1+ (26.x)**. Other release lines and prereleases are unsupported. If you use Node 26, upgrade the host and restart Pi before using web access.
 
-Versions through 0.29.4 still accept affected Node 26 runtimes. Keep the host patched independently of the extension. Use this command to install the security update in a compatible isolated profile.
+Keep the host patched independently of the extension. Use this command to install the extension in a compatible isolated profile.
 
 ```bash
-pi install npm:@diegopetrucci/pi-web-access@0.29.5
+pi install npm:@diegopetrucci/pi-web-access@0.29.6
 ```
 
 Set an absolute profile path before using any tool.
@@ -105,7 +105,7 @@ This release does not register or ship `code_search`, `source_check`, aliases, c
 
 ## Remove or undo
 
-To undo the installation, remove `@diegopetrucci/pi-web-access@0.29.5` from the compatible host runtime using its package manager. Then remove only the package-owned profile data if it is no longer needed:
+To undo the installation, remove `@diegopetrucci/pi-web-access@0.29.6` from the compatible host runtime using its package manager. Then remove only the package-owned profile data if it is no longer needed:
 
 ```bash
 rm -f "$PI_CODING_AGENT_DIR/extensions/pi-web-access/settings.json"
@@ -116,7 +116,7 @@ Unset `PI_CODING_AGENT_DIR` or remove the extension through the host runtime if 
 
 ## Release handoff
 
-The [release workflow](https://github.com/diegopetrucci/pi-web-access/actions/runs/50367514408) published [`@diegopetrucci/pi-web-access@0.29.5`](https://www.npmjs.com/package/@diegopetrucci/pi-web-access/v/0.29.5) from the signed [`tlh-v0.29.5`](https://github.com/diegopetrucci/pi-web-access/tree/tlh-v0.29.5) tag with npm provenance.
+`@diegopetrucci/pi-web-access@0.29.6` is released from the signed `tlh-v0.29.6` tag through the Release to npm workflow. The published package link is recorded after verification.
 
 The [TLH extension manifest](https://github.com/diegopetrucci/the-last-harness/blob/main/config/default-extensions.json) selects the version bundled with TLH.
 

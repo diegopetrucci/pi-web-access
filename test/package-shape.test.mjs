@@ -92,7 +92,7 @@ test("the install command, release tag and downstream pin match the manifest", (
 
 test("npm package contains only the reviewed runtime and release allowlist", () => {
 	assert.equal(packageJson.name, "@diegopetrucci/pi-web-access");
-	assert.equal(packageJson.version, "0.29.5");
+	assert.equal(packageJson.version, "0.29.6");
 	assert.deepEqual(packageJson.files, EXPECTED_ALLOWLIST);
 
 	const pack = npmPackDryRun();
