@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { beforeEach, test } from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, beforeEach, test } from "node:test";
 
 import { extractContent } from "../extract.ts";
 import { resetRequestOperations } from "../request-budget.ts";
@@ -12,6 +15,17 @@ const run = (html) => extractContent("https://example.com/p", undefined, {
 	fetch: async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } }),
 });
 
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+let agentDir;
+before(async () => {
+	agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-esdx-"));
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+});
+after(async () => {
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+	await rm(agentDir, { recursive: true, force: true });
+});
 beforeEach(() => resetRequestOperations());
 
 const shortBody = `<article><h1>Hello</h1><p>${"Short static page text. ".repeat(6)}</p></article>`;

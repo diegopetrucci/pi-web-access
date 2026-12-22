@@ -7,7 +7,7 @@
     "node": ">=22.23.4 <23 || >=24.22.1 <25 || >=26.15.1 <27"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --import ./test/isolate-env.mjs --test",
     "typecheck": "tsc",
     "audit:runtime": "npm audit --omit=dev",
     "package:check": "node --test test/package-shape.test.mjs"
