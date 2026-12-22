@@ -116,7 +116,7 @@ Unset `PI_CODING_AGENT_DIR` or remove the extension through the host runtime if 
 
 ## Release handoff
 
-`@diegopetrucci/pi-web-access@0.29.6` is released from the signed `tlh-v0.29.6` tag through the Release to npm workflow. The published package link is recorded after verification.
+The [release workflow](https://github.com/diegopetrucci/pi-web-access/actions/runs/51154947676) published [`@diegopetrucci/pi-web-access@0.29.6`](https://www.npmjs.com/package/@diegopetrucci/pi-web-access/v/0.29.6) from the signed [`tlh-v0.29.6`](https://github.com/diegopetrucci/pi-web-access/tree/tlh-v0.29.6) tag with npm provenance.
 
 The [TLH extension manifest](https://github.com/diegopetrucci/the-last-harness/blob/main/config/default-extensions.json) selects the version bundled with TLH.
 
