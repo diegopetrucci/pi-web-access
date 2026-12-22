@@ -724,15 +724,19 @@ export function storeFetchedContentResult(id: string, data: StoredSearchData & {
 	} catch (err) {
 		cacheError = cacheWriteError(err);
 	}
-	storedResults.set(id, ref ? { ...data, fetchCache: ref, urlMetadata: metadataForUrls(data.urls) } : { ...data, fetchCacheError: cacheError });
-	return createFetchSessionData(data, ref, cacheError);
+	const sessionData = createFetchSessionData(data, ref, cacheError);
+	// Content written to the disk cache is read back from there, so memory stays within the cache's limits.
+	// Only a failed write keeps it in memory, where it has nowhere else to live.
+	storedResults.set(id, ref ? sessionData : { ...data, fetchCacheError: cacheError });
+	return sessionData;
 }
 
 export function getResult(id: string): StoredSearchData | null {
 	const data = storedResults.get(id);
 	if (!data) return null;
 	const loaded = readCachedFetchData(data);
-	if (loaded !== data) storedResults.set(id, loaded);
+	// Content read from the disk cache is not kept, so a file the cache evicted reads as missing.
+	if (loaded !== data && !data.fetchCache) storedResults.set(id, loaded);
 	return loaded;
 }
 

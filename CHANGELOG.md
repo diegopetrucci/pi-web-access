@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Tool failures now set `isError: true` (including searches where every query failed and multi-URL fetches where every URL failed); zero-result searches and partial successes are unchanged. Ports [nicobailon/pi-web-access#514](https://github.com/nicobailon/pi-web-access/pull/514) and [#504](https://github.com/nicobailon/pi-web-access/pull/504).
+- `web_search` treats `queries: []` as omitted and falls back to `query`, including in call rendering. Ports [#773](https://github.com/nicobailon/pi-web-access/pull/773).
+- `get_search_content` reads a stored search with exactly one query when both `query` and `queryIndex` are omitted; multi-query searches still require a selector. Ports the single-entry part of [#692](https://github.com/nicobailon/pi-web-access/pull/692).
+- Content pages, search-output truncation, and `findText` excerpts no longer split UTF-16 surrogate pairs (emoji and other astral characters), and `nextOffset` paging still reassembles content exactly. Ports [#565](https://github.com/nicobailon/pi-web-access/pull/565) and [#563](https://github.com/nicobailon/pi-web-access/pull/563).
+- Readable fetch accepts complete short static pages (under 500 visible characters, no executable script) instead of reporting them incomplete; JSON-LD and other data scripts no longer count as scripts. Ports [nicobailon/pi-web-access#587](https://github.com/nicobailon/pi-web-access/pull/587).
+- Readable fetch retries with Defuddle when Readability keeps under half of a page's visible text, using the result only if it is clearly more complete. Ports [#678](https://github.com/nicobailon/pi-web-access/pull/678).
+- Keyless Exa MCP treats `_meta["ai.exa/rateLimited"]` results as rate limits, and retries HTTP 429 up to twice when `Retry-After` is 5 seconds or less (each retry uses one request operation); otherwise it fails immediately with the fixed rate-limit message. Ports [nicobailon/pi-web-access#648](https://github.com/nicobailon/pi-web-access/pull/648) and [#781](https://github.com/nicobailon/pi-web-access/pull/781).
+- Fetched pages written to the disk cache are read back from disk instead of held in memory; only a failed cache write keeps content in memory, and an evicted cache file reads as missing. Ports [nicobailon/pi-web-access#714](https://github.com/nicobailon/pi-web-access/pull/714).
+
 ## [0.29.5] - 2026-12-18
 
 ### Security

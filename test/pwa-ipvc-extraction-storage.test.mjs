@@ -251,7 +251,7 @@ test("preserves weak Readability output when Defuddle reports an internal failur
 	resetRequestOperations();
 	const article = "Weak readable output survives a failed local fallback. ".repeat(5);
 	const fetch = async () => successfulResponse(
-		`<!doctype html><html><head><title>Weak article</title></head><body><article><p>${article}</p></article><script type="application/ld+json">{bad</script></body></html>`,
+		`<!doctype html><html><head><title>Weak article</title></head><body><article><p>${article}</p></article><script type="application/ld+json">{bad</script><script>window.x = 1;</script></body></html>`,
 		"text/html",
 	);
 

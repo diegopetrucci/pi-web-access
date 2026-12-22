@@ -155,6 +155,35 @@ function isCloudflareChallenge(response: Response, text: string, isHTML: boolean
 		text.includes("/cdn-cgi/challenge-platform/");
 }
 
+// HTML JavaScript MIME type essences; other types (JSON-LD, text/template, ...) are data blocks.
+const JAVASCRIPT_MIME_TYPES = new Set([
+	"application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
+	"text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+	"text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
+	"text/x-ecmascript", "text/x-javascript",
+]);
+
+function isExecutableScriptType(type: string | null): boolean {
+	const mime = (type ?? "").split(";")[0].trim().toLowerCase();
+	return mime === "" || mime === "module" || JAVASCRIPT_MIME_TYPES.has(mime);
+}
+
+/** Removes non-rendered nodes, so pass a fresh parse. */
+function visibleTextLength(document: Document): number {
+	for (const node of document.querySelectorAll("script, style, noscript, template")) node.remove();
+	return (document.body?.textContent ?? "").replace(/\s+/g, " ").trim().length;
+}
+
+/** Markdown length as text, without images and link targets. */
+function markdownTextLength(markdown: string): number {
+	return markdown
+		.replace(/\]\([^)\s]*\)?/g, "]")
+		.replace(/!\[[^\]]*\]?/g, "")
+		.replace(/\s+/g, " ")
+		.trim()
+		.length;
+}
+
 function isLikelyJSRendered(html: string): boolean {
 	const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
 	if (!bodyMatch) return false;
@@ -164,7 +193,10 @@ function isLikelyJSRendered(html: string): boolean {
 		.replace(/<[^>]+>/g, "")
 		.replace(/\s+/g, " ")
 		.trim();
-	return bodyText.length < 500 && (html.match(/<script/gi) || []).length > 3;
+	const scriptCount = [...html.matchAll(/<script\b([^>]*)>/gi)]
+		.filter(([, attrs]) => isExecutableScriptType(attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i)?.[1] ?? null))
+		.length;
+	return bodyText.length < 500 && scriptCount > 3;
 }
 
 function notFoundGuidance(
@@ -419,7 +451,39 @@ async function extractViaHttp(
 			const error = isLikelyJSRendered(text)
 				? "Page appears to be JavaScript-rendered (content loads dynamically)"
 				: "Extracted content appears incomplete";
+			if (!isLikelyJSRendered(text)) {
+				// Readability mutated `document`, so measure from a fresh parse. A static
+				// page under the floor is complete once something was extracted.
+				const { document: original } = tools.parseHTML(text);
+				deadline.assert();
+				const hasExecutableScript = [...(original as Document).querySelectorAll("script")]
+					.some((script) => isExecutableScriptType(script.getAttribute("type")));
+				const visibleChars = visibleTextLength(original as unknown as Document);
+				deadline.assert();
+				if (visibleChars < MIN_USEFUL_CONTENT && !hasExecutableScript && content.trim().length > 0) {
+					return extractionResult(url, title, content, null, response.status, mimeType);
+				}
+			}
 			return extractionResult(url, title, content, error, response.status, mimeType);
+		}
+
+		// Readability can keep one block of a page and still clear the floor; retry
+		// with Defuddle when it kept under half of the visible text. A failure keeps
+		// the Readability result; caller aborts and the deadline still propagate.
+		const extractedText = markdownTextLength(content);
+		const visibleText = visibleTextLength(tools.parseHTML(text).document as unknown as Document);
+		deadline.assert();
+		if (extractedText < visibleText * 0.5) {
+			let defuddleResult: { title: string; content: string } | null = null;
+			try {
+				defuddleResult = await deadline.run(() => extractWithDefuddle(text, response.url || url, tools.parseHTML));
+				deadline.assert();
+			} catch (err) {
+				if (signal?.aborted || deadline.controller.signal.aborted) throw err;
+			}
+			if (defuddleResult && defuddleResult.content.length >= MIN_USEFUL_CONTENT && markdownTextLength(defuddleResult.content) >= extractedText * 1.5) {
+				return extractionResult(url, title || defuddleResult.title, defuddleResult.content, null, response.status, mimeType);
+			}
 		}
 		return extractionResult(url, title, content, null, response.status, mimeType);
 	} catch (err) {

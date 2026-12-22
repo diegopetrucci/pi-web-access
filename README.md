@@ -38,7 +38,7 @@ Fetches up to six `http://` or `https://` URLs and extracts readable Markdown lo
 
 ### `get_search_content`
 
-Retrieves stored search or fetch material using a `responseId` and a query/URL selector. For a stored fetch with one URL, `url` and `urlIndex` may be omitted; multiple stored URLs still require an explicit selector. It supports bounded, line-aware continuation with `offset` and `limit`, or one case-insensitive literal `findText` match. A response ID is exposed only when stored material was omitted or truncated from the preceding tool result.
+Retrieves stored search or fetch material using a `responseId` and a query/URL selector. For a stored fetch with one URL, `url` and `urlIndex` may be omitted; multiple stored URLs still require an explicit selector. Likewise, a stored search with exactly one query may omit `query` and `queryIndex`; multi-query searches still require one. It supports bounded, line-aware continuation with `offset` and `limit`, or one case-insensitive literal `findText` match. A response ID is exposed only when stored material was omitted or truncated from the preceding tool result.
 
 ## Isolated settings and cache
 

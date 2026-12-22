@@ -97,12 +97,27 @@ function formatFullResults(queryData: QueryResultData): string {
 	return output.trimEnd();
 }
 
+/** Move an exclusive slice end so it does not split a UTF-16 surrogate pair. */
+function wholeEnd(text: string, start: number, end: number): number {
+	if (end <= start || end >= text.length) return end;
+	const high = text.charCodeAt(end - 1);
+	const low = text.charCodeAt(end);
+	if (high < 0xd800 || high > 0xdbff || low < 0xdc00 || low > 0xdfff) return end;
+	return end - 1 > start ? end - 1 : end + 1;
+}
+
+/** Truncate to at most `max` code units without leaving a lone surrogate. */
+function safeTruncate(text: string, max: number): string {
+	const end = wholeEnd(text, 0, Math.min(text.length, max));
+	return text.slice(0, end > max ? max - 1 : end);
+}
+
 function lineAwareEnd(text: string, start: number, desiredEnd: number): number {
 	const boundedEnd = Math.min(text.length, Math.max(start + 1, desiredEnd));
 	if (boundedEnd >= text.length) return text.length;
 	const boundary = text.lastIndexOf("\n", boundedEnd - 1);
 	const minimum = start + Math.max(1, Math.floor((boundedEnd - start) * 0.8));
-	return boundary >= minimum ? boundary + 1 : boundedEnd;
+	return boundary >= minimum ? boundary + 1 : wholeEnd(text, start, boundedEnd);
 }
 
 interface PageSlice {
@@ -124,6 +139,7 @@ function makePageSlice(
 	const outputLimit = Math.max(1, Math.floor(maxOutput));
 	const sourceLimit = Math.max(1, Math.floor(limit));
 	const remaining = content.length - offset;
+	const minUnits = wholeEnd(content, offset, Math.min(content.length, offset + 1)) - offset;
 
 	if (remaining <= 0) {
 		const suffix = offset > 0 ? `\n\n[Showing ${offset}-${content.length} of ${content.length}.]` : "";
@@ -147,7 +163,7 @@ function makePageSlice(
 		// Reserve both the continuation guidance and one source character before
 		// showing a title. A title that cannot fit is omitted rather than allowed
 		// to consume the entire page and strand the continuation offset.
-		const prefixBudget = outputLimit - suffix.length - 1;
+		const prefixBudget = outputLimit - suffix.length - minUnits;
 		const visiblePrefix = prefix.length <= prefixBudget ? prefix : "";
 		const sourceBudget = outputLimit - visiblePrefix.length - suffix.length;
 		if (sourceBudget >= 1) {
@@ -165,21 +181,21 @@ function makePageSlice(
 			}
 		}
 
-		const nextEnd = Math.max(offset + 1, end - 1);
+		const nextEnd = wholeEnd(content, offset, Math.max(offset + 1, end - 1));
 		if (nextEnd === end) break;
 		end = nextEnd;
 	}
 
 	// The configured minimum leaves room for the bounded continuation handle,
 	// but retain the progress invariant even if formatting changes later.
-	const endOffset = Math.min(content.length, offset + 1);
+	const endOffset = wholeEnd(content, offset, Math.min(content.length, offset + 1));
 	const hasMore = endOffset < content.length;
 	const suffix = hasMore
 		? continuation(endOffset)
 		: offset > 0 ? `\n\n[Showing ${offset}-${endOffset} of ${content.length}.]` : "";
-	const visiblePrefix = prefix.length <= outputLimit - suffix.length - 1 ? prefix : "";
+	const visiblePrefix = prefix.length <= outputLimit - suffix.length - (endOffset - offset) ? prefix : "";
 	const text = `${visiblePrefix}${content.slice(offset, endOffset)}${suffix}`;
-	return { text, endOffset, returnedChars: 1, hasMore };
+	return { text, endOffset, returnedChars: endOffset - offset, hasMore };
 }
 
 function boundSearchOutput(text: string, responseId?: string): { text: string; truncated: boolean; returnedChars: number } {
@@ -204,7 +220,7 @@ function boundSearchOutput(text: string, responseId?: string): { text: string; t
 		end = lineAwareEnd(text, 0, next);
 	}
 	const returnedChars = Math.max(0, MAX_SEARCH_OUTPUT_CHARS - marker.length);
-	return { text: `${text.slice(0, returnedChars)}${marker}`.slice(0, MAX_SEARCH_OUTPUT_CHARS), truncated: true, returnedChars };
+	return { text: safeTruncate(`${text.slice(0, wholeEnd(text, 0, returnedChars))}${marker}`, MAX_SEARCH_OUTPUT_CHARS), truncated: true, returnedChars };
 }
 
 interface FindResult {
@@ -222,10 +238,12 @@ function findLiteralPassages(source: string, needle: string): FindResult {
 	}
 	if (matches.length === 0) return { text: "No matching text found.", matchCount: 0, returnedMatches: 0 };
 
-	const ranges = matches.slice(0, MAX_FIND_MATCHES).map((match) => ({
-		start: Math.max(0, match.start - CONTEXT_CHARS),
-		end: Math.min(source.length, match.end + CONTEXT_CHARS),
-	}));
+	const ranges = matches.slice(0, MAX_FIND_MATCHES).map((match) => {
+		let start = Math.max(0, match.start - CONTEXT_CHARS);
+		// Skip a trailing low surrogate whose high half falls outside the excerpt.
+		if (start > 0 && /[\udc00-\udfff]/.test(source[start]) && /[\ud800-\udbff]/.test(source[start - 1])) start += 1;
+		return { start, end: wholeEnd(source, start, Math.min(source.length, match.end + CONTEXT_CHARS)) };
+	});
 	const sections = [`Case-insensitive matches for ${JSON.stringify(needle)} (${matches.length} total):`];
 	for (const [index, range] of ranges.entries()) {
 		const prefix = range.start > 0 ? "…" : "";
@@ -235,7 +253,7 @@ function findLiteralPassages(source: string, needle: string): FindResult {
 	if (matches.length > ranges.length) sections.push(`Showing ${ranges.length} of ${matches.length} matches.`);
 	const text = sections.join("\n\n");
 	return {
-		text: text.length <= MAX_FIND_OUTPUT_CHARS ? text : text.slice(0, MAX_FIND_OUTPUT_CHARS),
+		text: text.length <= MAX_FIND_OUTPUT_CHARS ? text : safeTruncate(text, MAX_FIND_OUTPUT_CHARS),
 		matchCount: matches.length,
 		returnedMatches: ranges.length,
 	};
@@ -248,7 +266,7 @@ function inputValue(value: unknown): string {
 }
 
 function errorResult(text: string, details: Record<string, unknown>): Record<string, unknown> {
-	return { content: [{ type: "text", text }], details };
+	return { content: [{ type: "text", text }], details, isError: true };
 }
 
 interface ResolvedContentLimit {
@@ -344,7 +362,7 @@ export default function (pi: ExtensionAPI, options: WebToolsOptions = {}) {
 
 		async execute(_toolCallId, params, signal, onUpdate): Promise<any> {
 			requireAgentDir();
-			const rawQueryList: unknown[] = Array.isArray(params.queries)
+			const rawQueryList: unknown[] = Array.isArray(params.queries) && params.queries.length > 0
 				? params.queries
 				: (params.query !== undefined ? [params.query] : []);
 			const queryList = normalizeQueryList(rawQueryList);
@@ -397,12 +415,14 @@ export default function (pi: ExtensionAPI, options: WebToolsOptions = {}) {
 			const errors = searchResults
 				.filter((result) => result.error)
 				.map((result) => ({ query: result.query.slice(0, MAX_EXA_QUERY_CHARS), error: boundedDiagnostic(result.error) }));
+			const successfulQueries = searchResults.filter((result) => !result.error).length;
 			return {
 				content: [{ type: "text", text: presentation.text }],
+				...(successfulQueries === 0 ? { isError: true } : {}),
 				details: {
 					queries: queryList,
 					queryCount: queryList.length,
-					successfulQueries: searchResults.filter((result) => !result.error).length,
+					successfulQueries,
 					totalResults: searchResults.reduce((sum, result) => sum + result.results.length, 0),
 					...(errors.length > 0 ? { errors } : {}),
 					...(needsRetrieval ? { responseId: searchId } : {}),
@@ -413,7 +433,7 @@ export default function (pi: ExtensionAPI, options: WebToolsOptions = {}) {
 
 		renderCall(args, theme) {
 			const input = args as { query?: unknown; queries?: unknown };
-			const rawQueryList: unknown[] = Array.isArray(input.queries)
+			const rawQueryList: unknown[] = Array.isArray(input.queries) && input.queries.length > 0
 				? input.queries
 				: input.query !== undefined ? [input.query] : [];
 			const queryList = normalizeQueryList(rawQueryList);
@@ -540,6 +560,7 @@ export default function (pi: ExtensionAPI, options: WebToolsOptions = {}) {
 			const bounded = boundSearchOutput(`${summary.trimEnd()}${marker}`);
 			return {
 				content: [{ type: "text", text: bounded.text }],
+				...(successful === 0 ? { isError: true } : {}),
 				details: {
 					urls: urlList,
 					urlCount: urlList.length,
@@ -641,6 +662,9 @@ export default function (pi: ExtensionAPI, options: WebToolsOptions = {}) {
 				} else if (typeof params.queryIndex === "number" && Number.isInteger(params.queryIndex)) {
 					queryIndex = params.queryIndex;
 					queryData = data.queries[queryIndex];
+				} else if (params.query === undefined && params.queryIndex === undefined && data.queries.length === 1) {
+					queryIndex = 0;
+					queryData = data.queries[0];
 				}
 				if (!queryData) {
 					return errorResult(
@@ -712,7 +736,7 @@ export default function (pi: ExtensionAPI, options: WebToolsOptions = {}) {
 				if (typeof findText === "string") {
 					const found = findLiteralPassages(urlData.content, findText);
 					const heading = urlData.title ? `# ${urlData.title}\n\n` : "";
-					const text = `${heading}${found.text}`.slice(0, MAX_FIND_OUTPUT_CHARS);
+					const text = safeTruncate(`${heading}${found.text}`, MAX_FIND_OUTPUT_CHARS);
 					return {
 						content: [{ type: "text", text }],
 						details: { responseId, url: urlData.url, title: urlData.title, contentLength: urlData.content.length, matchCount: found.matchCount, returnedMatches: found.returnedMatches },

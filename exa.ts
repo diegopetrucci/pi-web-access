@@ -69,6 +69,7 @@ interface ExaMcpRpcResponse {
 	result?: {
 		content?: Array<{ type?: string; text?: string }>;
 		isError?: boolean;
+		_meta?: Record<string, unknown>;
 	};
 	error?: {
 		code?: number;
@@ -376,6 +377,36 @@ function parseMcpPayload(text: string, limit: number): SearchResponse {
 	throw new ExaMcpError("Exa MCP returned an invalid search response", "provider");
 }
 
+const MCP_MAX_RETRY_AFTER_MS = 5000;
+const MCP_MAX_RETRY_JITTER_MS = 250;
+const MCP_MAX_RATE_LIMIT_RETRIES = 2;
+
+type McpSleep = (ms: number, signal?: AbortSignal) => Promise<void>;
+
+function parseRetryAfterMs(value: string | null, now = Date.now()): number | null {
+	const text = value?.trim();
+	if (!text) return null;
+	if (/^\d+$/.test(text)) return Number(text) * 1000;
+	if (!/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(text)) return null;
+	const date = Date.parse(text);
+	return Number.isFinite(date) ? Math.max(0, date - now) : null;
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) return Promise.reject(new Error("Aborted"));
+	return new Promise((resolve, reject) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(new Error("Aborted"));
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 /**
  * Send one MCP JSON-RPC request. The fixed endpoint and shared request guard
  * ensure MCP calls consume the same operation budget as direct Exa calls and
@@ -386,38 +417,51 @@ export async function callExaMcp(
 	args: Record<string, unknown>,
 	signal?: AbortSignal,
 	fetch?: FetchImplementation,
+	sleep: McpSleep = abortableSleep,
 ): Promise<string> {
 	// Validate credential configuration even for the exported low-level MCP seam;
 	// invalid values must never silently become keyless fallback.
 	getApiKey();
 	const secrets = secretsFor();
-	const response = await fetchRemoteUrl(EXA_MCP_URL, {
-		method: "POST",
-		headers: {
-			"Content-Type": "application/json",
-			"Accept": "application/json, text/event-stream",
+	const requestBody = JSON.stringify({
+		jsonrpc: "2.0",
+		id: 1,
+		method: "tools/call",
+		params: {
+			name: toolName,
+			arguments: args,
 		},
-		body: JSON.stringify({
-			jsonrpc: "2.0",
-			id: 1,
-			method: "tools/call",
-			params: {
-				name: toolName,
-				arguments: args,
-			},
-		}),
-		signal,
-	}, {
-		secrets,
-		domainPolicy: { allow: [], deny: [] },
-		...(fetch ? { fetch } : {}),
 	});
+	let response: Response;
+	for (let retries = 0; ; retries++) {
+		// Each send, including retries, consumes one shared request operation.
+		response = await fetchRemoteUrl(EXA_MCP_URL, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"Accept": "application/json, text/event-stream",
+			},
+			body: requestBody,
+			signal,
+		}, {
+			secrets,
+			domainPolicy: { allow: [], deny: [] },
+			...(fetch ? { fetch } : {}),
+		});
+		if (response.status !== 429) break;
+		// Drain the bounded body without echoing it.
+		await response.text().catch(() => "");
+		const waitMs = parseRetryAfterMs(response.headers.get("retry-after"));
+		if (waitMs === null || waitMs > MCP_MAX_RETRY_AFTER_MS || retries >= MCP_MAX_RATE_LIMIT_RETRIES) {
+			throw new ExaMcpError(rateLimitMessage("MCP"), "rate-limit");
+		}
+		await sleep(waitMs + Math.random() * MCP_MAX_RETRY_JITTER_MS, signal);
+	}
 
 	if (!response.ok) {
 		// Consume the bounded body so the guarded response deadline can close,
 		// while keeping rate-limit guidance concise and body-free.
 		const body = await response.text().catch(() => "");
-		if (response.status === 429) throw new ExaMcpError(rateLimitMessage("MCP"), "rate-limit");
 		const safeBody = redactText(body, secrets).slice(0, 300);
 		const compatibility = response.status < 500 &&
 			(response.status === 404 || isCompatibilityMessage(body));
@@ -467,6 +511,10 @@ export async function callExaMcp(
 		const message = redactText(rawMessage, secrets);
 		const compatibility = codeValue === -32601 || codeValue === -32602 || isCompatibilityMessage(rawMessage);
 		throw new ExaMcpError(`Exa MCP error${code}: ${message}`, compatibility ? "compatibility" : "provider");
+	}
+
+	if (parsed.result?._meta?.["ai.exa/rateLimited"] === true) {
+		throw new ExaMcpError(rateLimitMessage("MCP"), "rate-limit");
 	}
 
 	if (parsed.result?.isError) {
