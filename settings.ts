@@ -200,6 +200,16 @@ export function getPreferMarkdown(settings: WebSettings = readSettings()): boole
 	return preferMarkdown;
 }
 
+export function getFetchUserAgent(settings: WebSettings = readSettings()): string | undefined {
+	const userAgent = getFetchContentSettings(settings)?.userAgent;
+	if (userAgent === undefined) return undefined;
+	const value = typeof userAgent === "string" ? userAgent.trim() : "";
+	if (value.length < 1 || value.length > 512 || !/^[\x20-\x7e]+$/.test(value)) {
+		throw settingsError("fetchContent.userAgent must be 1-512 printable ASCII characters");
+	}
+	return value;
+}
+
 export function configuredSecrets(settings: WebSettings = readSettings()): string[] {
 	const values = [getConfiguredExaApiKey(settings), normalizedString(process.env.EXA_API_KEY, 4096)];
 	return [...new Set(values.filter((value): value is string => !!value))];

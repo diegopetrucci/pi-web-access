@@ -64,6 +64,7 @@ The settings file is optional; the absolute `PI_CODING_AGENT_DIR` is not. Settin
   },
   "fetchContent": {
     "preferMarkdown": false,
+    "userAgent": "my-agent/1.0",
     "domainPolicy": {
       "allow": ["docs.example.com"],
       "deny": ["private.example.com"]
@@ -77,6 +78,7 @@ The settings file is optional; the absolute `PI_CODING_AGENT_DIR` is not. Settin
 - `fetch.timeout` is an integer number of seconds from 1 through 120; the default is 30. It is the outbound request and extraction timeout.
 - `fetchContent.domainPolicy` contains optional hostname arrays `allow` and `deny`. An `allow` list restricts fetches to matching domains; `deny` wins, and subdomains match. Wildcards are not accepted. This policy applies to `fetch_content`, not Exa's fixed provider endpoints.
 - `fetchContent.preferMarkdown` is a boolean, off by default. When `true`, `fetch_content` asks servers for Markdown first. Sites that support it return their own Markdown, which can preserve headings and code samples that readable extraction drops. That Markdown is often 1.5-2.4x larger than readable extraction and may begin with front matter, including site-written agent instructions. There is no second request if the Markdown is short.
+- `fetchContent.userAgent` is an optional string of 1-512 printable ASCII characters (no control characters or non-ASCII); invalid values fail the fetch before any request. It is unset by default, so the honest `pi-web-access-tlh` is sent. It applies only to `fetch_content` page requests (including redirect hops), not Exa. In testing on 10 common sites, browser User-Agents did not change bot-detection 403s, and setting a browser string means impersonating a browser.
 - `maxInlineContentChars` is an integer from 512 through 30,000; the default is 12,000. It bounds inline fetch and retrieval pages.
 
 No other configuration keys, custom provider endpoints, credential commands, or proxy settings are supported.

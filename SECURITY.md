@@ -10,7 +10,7 @@ All tool use requires `PI_CODING_AGENT_DIR` to be an absolute path. The only pac
 $PI_CODING_AGENT_DIR/extensions/pi-web-access/settings.json
 ```
 
-The only supported settings are `exaApiKey`, `fetch.timeout` (1–120 seconds, default 30), `fetchContent.domainPolicy` (`allow`/`deny` hostname lists), `fetchContent.preferMarkdown` (boolean, default off), and `maxInlineContentChars` (512–30,000, default 12,000). A non-empty isolated `exaApiKey` takes precedence over `EXA_API_KEY`; with neither, search uses unauthenticated Exa MCP. No proxy or environment-proxy settings are supported.
+The only supported settings are `exaApiKey`, `fetch.timeout` (1–120 seconds, default 30), `fetchContent.domainPolicy` (`allow`/`deny` hostname lists), `fetchContent.preferMarkdown` (boolean, default off), `fetchContent.userAgent` (1–512 printable ASCII characters, default unset), and `maxInlineContentChars` (512–30,000, default 12,000). A non-empty isolated `exaApiKey` takes precedence over `EXA_API_KEY`; with neither, search uses unauthenticated Exa MCP. No proxy or environment-proxy settings are supported.
 
 ## Runtime security requirements
 

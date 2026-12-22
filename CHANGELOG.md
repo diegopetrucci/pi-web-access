@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Opt-in `fetchContent.userAgent` setting sets the User-Agent for direct `fetch_content` page requests (including redirects); unset keeps `pi-web-access-tlh`, and Exa requests are unaffected. Ports the settings-only part of [nicobailon/pi-web-access#570](https://github.com/nicobailon/pi-web-access/pull/570).
 - Opt-in `fetchContent.preferMarkdown` setting asks servers for Markdown first via the `Accept` header. Inspired by [nicobailon/pi-web-access#497](https://github.com/nicobailon/pi-web-access/pull/497); off by default and, unlike upstream, never re-fetches short Markdown.
 
 ### Fixed

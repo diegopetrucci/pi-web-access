@@ -1,6 +1,6 @@
 import pLimit from "p-limit";
 import { activityMonitor } from "./activity.ts";
-import { getFetchTimeoutMs, getPreferMarkdown } from "./settings.ts";
+import { getFetchTimeoutMs, getFetchUserAgent, getPreferMarkdown } from "./settings.ts";
 import { fetchRemoteUrl, type FetchImplementation, type Lookup } from "./ssrf-protection.ts";
 import { extractRSCContent } from "./rsc-extract.ts";
 import { sanitizeInlineDataUris } from "./data-uri-sanitize.ts";
@@ -357,12 +357,14 @@ async function extractViaHttp(
 		const accept = getPreferMarkdown()
 			? "text/markdown,text/html;q=0.9,application/xhtml+xml;q=0.9,application/xml;q=0.8,text/plain;q=0.7,*/*;q=0.6"
 			: "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7";
+		const userAgent = getFetchUserAgent();
 		const response = await deadline.run(() => fetchRemoteUrl(url, {
 			signal: deadline.controller.signal,
 			headers: {
 				"Accept": accept,
 				"Accept-Language": "en-US,en;q=0.9",
 				"Cache-Control": "no-cache",
+				...(userAgent ? { "User-Agent": userAgent } : {}),
 			},
 		}, {
 			...(options?.lookup ? { lookup: options.lookup } : {}),
