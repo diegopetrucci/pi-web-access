@@ -14,6 +14,9 @@ const preflight = releaseSteps.findIndex((step) => step.includes("TARGET_REF: ${
 const EXPECTED_ALLOWLIST = [
 	"activity.ts",
 	"data-uri-sanitize.ts",
+	"dist/linkedom.cjs",
+	"dist/defuddle.cjs",
+	"dist/THIRD_PARTY_LICENSES.txt",
 	"exa.ts",
 	"extract.ts",
 	"index.ts",
@@ -58,11 +61,13 @@ test("release checks out the required tag, audits, verifies the package and runs
 
 	const checkout = releaseSteps.findIndex((step) => step.includes("ref: refs/tags/${{ inputs.ref }}"));
 	const audit = releaseSteps.findIndex((step) => step.includes("run: npm run audit:runtime"));
+	const fullAudit = releaseSteps.findIndex((step) => step.includes("run: npm audit\n"));
 	const packageCheck = releaseSteps.findIndex((step) => step.includes("run: npm run package:check"));
 	const publish = releaseSteps.findIndex((step) => step.includes("run: npm publish"));
 	assert.ok(checkout >= 0);
 	assert.ok(checkout < audit);
-	assert.ok(audit < packageCheck);
+	assert.ok(audit < fullAudit);
+	assert.ok(fullAudit < packageCheck);
 	assert.ok(packageCheck < preflight);
 	assert.ok(preflight < publish);
 });
@@ -117,7 +122,7 @@ test("README install command and release handoff match the package manifest", ()
 
 test("npm package contains only the reviewed runtime and release allowlist", () => {
 	assert.equal(packageJson.name, "@diegopetrucci/pi-web-access");
-	assert.equal(packageJson.version, "0.29.6");
+	assert.equal(packageJson.version, "0.29.7");
 	assert.deepEqual(packageJson.files, EXPECTED_ALLOWLIST);
 
 	const pack = npmPackDryRun();

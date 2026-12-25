@@ -93,7 +93,7 @@ function runWithDefuddleStub({ html = guidePage, expectedCalls = 1, length = 0, 
 			import { registerHooks } from "node:module";
 			registerHooks({
 				resolve(specifier, context, nextResolve) {
-					if (specifier === "defuddle/node") {
+					if (specifier === "#defuddle") {
 						return { url: "data:text/javascript," + encodeURIComponent(${JSON.stringify(stub)}), shortCircuit: true };
 					}
 					return nextResolve(specifier, context);

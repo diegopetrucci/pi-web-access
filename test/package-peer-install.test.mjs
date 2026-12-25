@@ -70,7 +70,20 @@ async function loadThroughHost(packageRoot, hostProfile, hostCwd) {
 	process.env.PI_CODING_AGENT_SESSION_DIR = join(hostProfile, "sessions");
 	try {
 		const { loadExtensions } = await import(pathToFileURL(hostLoaderPath).href);
-		return await loadExtensions(entries, hostCwd);
+		const loaded = await loadExtensions(entries, hostCwd);
+		// Registration is lazy. Exercise the packaged parsers through Pi's TS loader too.
+		const { createJiti } = createRequire(hostLoaderPath)("jiti");
+		const { extractContent } = await createJiti(hostLoaderPath).import(join(packageRoot, "extract.ts"));
+		const article = "This article requires the local fallback parser. ".repeat(20);
+		const result = await extractContent("https://example.com/article", undefined, {
+			lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+			fetch: async () => new Response(`<html><body><aside><main>${article}</main></aside></body></html>`, {
+				headers: { "content-type": "text/html" },
+			}),
+		});
+		assert.equal(result.error, null);
+		assert.match(result.content, /This article requires the local fallback parser/);
+		return loaded;
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
@@ -107,17 +120,21 @@ test("packed peer installs keep TypeBox host-provided and load through the pinne
 		assert.ok(!packedFiles.some((path) => path.startsWith("test/")));
 		const tarball = join(packDir, pack.filename);
 
-		runNpm(["install", "--ignore-scripts", "--no-audit", "--no-fund", tarball], normalDir, env);
+		runNpm(["install", "--prefix", normalDir, "--ignore-scripts", "--no-audit", "--no-fund", tarball], normalDir, env);
 		const normalPackageRoot = installedPackageRoot(normalDir);
 		const normalRequire = createRequire(join(normalPackageRoot, "package.json"));
 		const normalManifest = JSON.parse(readFileSync(join(normalPackageRoot, "package.json"), "utf8"));
+		const licenses = readFileSync(join(normalPackageRoot, "dist/THIRD_PARTY_LICENSES.txt"), "utf8");
+		assert.deepEqual(licenses.match(/^domutils@.+$/gm), ["domutils@4.1.2"]);
+		const lock = JSON.parse(readFileSync(join(normalDir, "package-lock.json"), "utf8"));
+		assert.deepEqual(Object.keys(lock.packages).filter(path => path.endsWith("/domutils")), []);
 		assert.equal(normalManifest.peerDependencies?.typebox, "*");
 		assert.equal(normalManifest.dependencies?.typebox, undefined);
 		const normalTypebox = normalRequire.resolve("typebox").replaceAll("\\", "/");
 		assert.match(normalTypebox, /node_modules\/typebox\//);
 		assert.equal(normalTypebox.includes(`${normalPackageRoot.replaceAll("\\", "/")}/node_modules/typebox/`), false);
 
-		runNpm(["install", "--omit=peer", "--ignore-scripts", "--no-audit", "--no-fund", tarball], omittedDir, env);
+		runNpm(["install", "--prefix", omittedDir, "--omit=peer", "--ignore-scripts", "--no-audit", "--no-fund", tarball], omittedDir, env);
 		const omittedPackageRoot = installedPackageRoot(omittedDir);
 		const omittedRequire = createRequire(join(omittedPackageRoot, "package.json"));
 		assert.throws(

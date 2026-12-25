@@ -16,7 +16,7 @@ async function runChild(body) {
 			const runtimeModules = new Set([
 				"web-tools.ts", "extract.ts", "storage.ts", "exa.ts", "ssrf-protection.ts",
 				"rsc-extract.ts", "data-uri-sanitize.ts", "activity.ts",
-				"p-limit", "linkedom", "@mozilla/readability", "turndown", "defuddle/node", "undici",
+				"p-limit", "#linkedom", "@mozilla/readability", "turndown", "#defuddle", "undici",
 			]);
 			const loaded = [];
 			registerHooks({

@@ -1,6 +1,6 @@
 # The Last Harness Web Access
 
-`@diegopetrucci/pi-web-access@0.29.6` is a **The Last Harness (tlh)** selective fork for the compatible upstream Pi coding-agent runtime. It is a security and token-efficiency port based on upstream `nicobailon/pi-web-access@192ac18` (the upstream v0.29.0 release-preparation commit). It is **not** feature parity with upstream v0.29.0.
+`@diegopetrucci/pi-web-access@0.29.7` is a **The Last Harness (tlh)** selective fork for the compatible upstream Pi coding-agent runtime. It is a security and token-efficiency port based on upstream `nicobailon/pi-web-access@192ac18` (the upstream v0.29.0 release-preparation commit). It is **not** feature parity with upstream v0.29.0.
 
 Only Exa search and bounded local URL extraction are included. The package registers exactly three tools, requires an isolated `PI_CODING_AGENT_DIR`, and does not provide the broader upstream provider, media, repository, browser-cookie, curator, or summary workflows.
 
@@ -11,7 +11,7 @@ Use stable Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.15.1+ (26.x)**. Oth
 Keep the host patched independently of the extension. Use this command to install the extension in a compatible isolated profile.
 
 ```bash
-pi install npm:@diegopetrucci/pi-web-access@0.29.6
+pi install npm:@diegopetrucci/pi-web-access@0.29.7
 ```
 
 Set an absolute profile path before using any tool.
@@ -26,15 +26,7 @@ The variable is mandatory. There is no fallback to `~/.pi`, `XDG_CONFIG_HOME`, o
 
 The package declares `typebox` as a host-provided peer (`*`) so the compatible host loader can alias it to the host's own runtime module. The exact `typebox@1.3.27` entry is development-only for reproducible typechecking; it is not bundled or installed as a private runtime copy. The direct `undici` dependency requires `8.12.2` or newer.
 
-LinkeDOM's `htmlparser2@10.1.0` dependency requests [an affected version of `domutils`](https://github.com/advisories/GHSA-42h4-gpjh-8xhf). [npm applies overrides only in the root project](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#overrides). For an npm-managed host, merge the following into the host's root `package.json` before installing. Verify the resolved version with `npm ls domutils` and run `npm audit --omit=dev`.
-
-```json
-{
-  "overrides": {
-    "htmlparser2@10.1.0": { "domutils": "4.1.2" }
-  }
-}
-```
+This release includes the HTML parsers and their audited `domutils@4.1.2` dependency. Fresh installations need no host override. The package lists the bundled versions and licenses in `dist/THIRD_PARTY_LICENSES.txt`.
 
 ## Tools
 
@@ -121,7 +113,7 @@ This release does not register or ship `code_search`, `source_check`, aliases, c
 
 ## Remove or undo
 
-To undo the installation, remove `@diegopetrucci/pi-web-access@0.29.6` from the compatible host runtime using its package manager. Then remove only the package-owned profile data if it is no longer needed:
+To undo the installation, remove `@diegopetrucci/pi-web-access@0.29.7` from the compatible host runtime using its package manager. Then remove only the package-owned profile data if it is no longer needed:
 
 ```bash
 rm -f "$PI_CODING_AGENT_DIR/extensions/pi-web-access/settings.json"
@@ -132,7 +124,7 @@ Unset `PI_CODING_AGENT_DIR` or remove the extension through the host runtime if 
 
 ## Release handoff
 
-The [release workflow](https://github.com/diegopetrucci/pi-web-access/actions/runs/51154947676) published [`@diegopetrucci/pi-web-access@0.29.6`](https://www.npmjs.com/package/@diegopetrucci/pi-web-access/v/0.29.6) from the signed [`tlh-v0.29.6`](https://github.com/diegopetrucci/pi-web-access/tree/tlh-v0.29.6) tag with npm provenance.
+The release tag for `@diegopetrucci/pi-web-access@0.29.7` is `tlh-v0.29.7`.
 
 The [TLH extension manifest](https://github.com/diegopetrucci/the-last-harness/blob/main/config/default-extensions.json) selects the version bundled with TLH.
 

@@ -225,7 +225,7 @@ interface HtmlTools {
 let htmlToolsPromise: Promise<HtmlTools> | undefined;
 async function loadHtmlTools(): Promise<HtmlTools> {
 	const [{ parseHTML }, readabilityModule, turndownModule] = await Promise.all([
-		import("linkedom"),
+		import("#linkedom"),
 		import("@mozilla/readability"),
 		import("turndown"),
 	]);
@@ -252,7 +252,7 @@ async function extractWithDefuddle(
 	url: string,
 	parseHTML: HtmlTools["parseHTML"],
 ): Promise<{ title: string; content: string } | null> {
-	const { Defuddle } = await import("defuddle/node");
+	const { Defuddle } = await import("#defuddle");
 	const { document } = parseHTML(text);
 	Object.defineProperty(document, "location", {
 		value: new URL(url),

@@ -490,7 +490,7 @@ test("parser dependencies remain unloaded until extraction and Defuddle remains 
 			const loaded = [];
 			registerHooks({
 				resolve(specifier, context, nextResolve) {
-					if (["linkedom", "@mozilla/readability", "turndown", "defuddle/node"].includes(specifier)) {
+					if (["#linkedom", "@mozilla/readability", "turndown", "#defuddle"].includes(specifier)) {
 						loaded.push(specifier);
 					}
 					return nextResolve(specifier, context);
@@ -511,10 +511,10 @@ test("parser dependencies remain unloaded until extraction and Defuddle remains 
 	});
 	assert.equal(child.status, 0, child.stderr);
 	const loaded = JSON.parse(child.stdout.trim());
-	assert.equal(loaded.includes("linkedom"), true);
+	assert.equal(loaded.includes("#linkedom"), true);
 	assert.equal(loaded.includes("@mozilla/readability"), true);
 	assert.equal(loaded.includes("turndown"), true);
-	assert.equal(loaded.includes("defuddle/node"), false);
+	assert.equal(loaded.includes("#defuddle"), false);
 });
 
 // External cache/session pipeline ------------------------------------------

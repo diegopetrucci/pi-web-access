@@ -2,7 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.29.7]
+
+### Security
+
+- Ship the audited HTML parsers with `domutils@4.1.2`. Installing the package no longer resolves a separate vulnerable copy of `domutils@3.2.2` through LinkeDOM.
 
 ### Fixed
 
@@ -10,7 +14,7 @@ All notable changes to this project will be documented in this file.
 - Fetches remove inline data from page titles and bodies. Restoring an older session also cleans saved titles. The extraction limit keeps long lines and marks discarded text as unavailable.
 - Continuation hints select stored material omitted from a batch. Paging keeps Unicode pairs intact and fills the page when the offset gains a digit. Literal matches use positions in the original text.
 - Session restore keeps the newest valid record that fits the byte budget for each ID. A failed deferred restore rejects the tool call and can be retried.
-- React Server Component extraction keeps distinct paragraphs with shared prefixes and enforces chunk limits. A failed Defuddle retry respects the extraction deadline.
+- React Server Component extraction keeps distinct paragraphs with shared prefixes and warns when input limits omit chunks. A failed Defuddle retry respects the extraction deadline.
 - Malformed Exa response envelopes report an error. The collapsed search view distinguishes failed queries from successful empty searches.
 - Custom fetch User-Agents reject control characters even at the edges.
 

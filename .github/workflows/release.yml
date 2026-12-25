@@ -38,6 +38,9 @@ jobs:
       - name: Audit runtime dependencies
         run: npm run audit:runtime
 
+      - name: Audit build dependencies including bundled HTML parsers
+        run: npm audit
+
       - name: Verify deterministic npm package shape
         run: npm run package:check
 
