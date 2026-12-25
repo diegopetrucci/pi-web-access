@@ -307,13 +307,18 @@ export default function (pi: ExtensionAPI, options: WebToolsOptions = {}) {
 			}
 
 			const searchId = storeAndPublishSearch(searchResults);
-			// A line-aware cut can hide a citation even when the last query is empty.
-			const summary = boundSearchOutput(output);
-			const queryIndex = searchResults.findIndex(({ results }, index) =>
-				results.length > 0 && (summaryEnds[index] > summary.returnedChars || results.some(source => source.snippet.length > 0)),
+			const firstOmittedQuery = (end: number) => searchResults.findIndex(({ results }, index) =>
+				results.length > 0 && (summaryEnds[index] > end || results.some(source => source.snippet.length > 0)),
 			);
-			const retrieval = queryIndex < 0 ? undefined : `get_search_content({responseId:"${searchId}",queryIndex:${queryIndex}})`;
-			const presentation = retrieval ? boundSearchOutput(output, retrieval) : summary;
+			let presentation = boundSearchOutput(output);
+			const queryIndex = firstOmittedQuery(presentation.returnedChars);
+			if (queryIndex >= 0) {
+				const withHint = (index: number) => boundSearchOutput(output, `get_search_content({responseId:"${searchId}",queryIndex:${index}})`);
+				presentation = withHint(queryIndex);
+				// The hint can displace an earlier citation. All four indices occupy one digit.
+				const first = firstOmittedQuery(presentation.returnedChars);
+				if (first !== queryIndex) presentation = withHint(first);
+			}
 			const errors = searchResults
 				.filter((result) => result.error)
 				.map((result) => ({ query: safeTruncate(result.query, MAX_EXA_QUERY_CHARS), error: boundedDiagnostic(result.error) }));
@@ -327,7 +332,7 @@ export default function (pi: ExtensionAPI, options: WebToolsOptions = {}) {
 					successfulQueries,
 					totalResults: searchResults.reduce((sum, result) => sum + result.results.length, 0),
 					...(errors.length > 0 ? { errors } : {}),
-					...(retrieval ? { responseId: searchId } : {}),
+					...(queryIndex >= 0 ? { responseId: searchId } : {}),
 					...(presentation.truncated ? { truncated: true, originalChars: output.length, returnedChars: presentation.returnedChars } : {}),
 				},
 			};

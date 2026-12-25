@@ -3,6 +3,7 @@ import { safeTruncate } from "./text-bounds.ts";
 export interface RSCExtractResult {
 	title: string;
 	content: string;
+	inputTruncated: boolean;
 }
 
 const MAX_RSC_SCRIPTS = 64;
@@ -31,6 +32,15 @@ function titleFromHtml(html: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseChunk(payload: string | undefined): unknown {
+	if (!payload || !/^[\[{"\d-]/.test(payload)) return null;
+	try {
+		return JSON.parse(payload);
+	} catch {
+		return null;
+	}
 }
 
 function uniqueBlocks(text: string): string {
@@ -71,15 +81,22 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 	const chunks = new Map<string, string>();
 	let totalChunkChars = 0;
 	let scriptCount = 0;
+	let inputTruncated = false;
 	for (const match of html.matchAll(RSC_SCRIPT)) {
-		if (++scriptCount > MAX_RSC_SCRIPTS) break;
+		if (++scriptCount > MAX_RSC_SCRIPTS) {
+			inputTruncated = true;
+			break;
+		}
 		let scriptText: string;
 		try {
 			scriptText = JSON.parse(match[1]);
 		} catch {
 			continue;
 		}
-		if (typeof scriptText !== "string" || scriptText.length > MAX_RSC_CHUNK_CHARS * 4) continue;
+		if (scriptText.length > MAX_RSC_CHUNK_CHARS * 4) {
+			inputTruncated = true;
+			continue;
+		}
 
 		for (const line of scriptText.split("\n")) {
 			const colon = line.indexOf(":");
@@ -87,19 +104,24 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 			const id = line.slice(0, colon).toLowerCase();
 			if (!/^[0-9a-f]+$/.test(id)) continue;
 			const payload = line.slice(colon + 1);
-			if (!payload || payload.length > MAX_RSC_CHUNK_CHARS) continue;
+			if (!payload) continue;
+			if (payload.length > MAX_RSC_CHUNK_CHARS) {
+				inputTruncated = true;
+				continue;
+			}
 			const previous = chunks.get(id);
 			if (previous && previous.length >= payload.length) continue;
 			let nextTotal = totalChunkChars + payload.length - (previous?.length ?? 0);
-			// A late main chunk takes priority over the last fallback chunks.
-			if (id === "23" && !previous) {
+			if ((!previous && chunks.size >= MAX_RSC_CHUNKS) || nextTotal > MAX_RSC_TOTAL_CHUNK_CHARS) {
+				inputTruncated = true;
+				// Only a valid late main chunk may displace previously accepted chunks.
+				if (id !== "23" || previous || parseChunk(payload) === null) continue;
 				for (const [key, value] of [...chunks].reverse()) {
 					if (chunks.size < MAX_RSC_CHUNKS && nextTotal <= MAX_RSC_TOTAL_CHUNK_CHARS) break;
 					chunks.delete(key);
 					nextTotal -= value.length;
 				}
 			}
-			if ((!previous && chunks.size >= MAX_RSC_CHUNKS) || nextTotal > MAX_RSC_TOTAL_CHUNK_CHARS) continue;
 			totalChunkChars = nextTotal;
 			chunks.set(id, payload);
 		}
@@ -109,20 +131,8 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 	const parsed = new Map<string, unknown | null>();
 	const getChunk = (id: string): unknown | null => {
 		const key = id.toLowerCase();
-		if (parsed.has(key)) return parsed.get(key) ?? null;
-		const payload = chunks.get(key);
-		if (!payload || !/^[\[{"\d-]/.test(payload)) {
-			parsed.set(key, null);
-			return null;
-		}
-		try {
-			const value = JSON.parse(payload) as unknown;
-			parsed.set(key, value);
-			return value;
-		} catch {
-			parsed.set(key, null);
-			return null;
-		}
+		if (!parsed.has(key)) parsed.set(key, parseChunk(chunks.get(key)));
+		return parsed.get(key) ?? null;
 	};
 
 	const render = (node: unknown, state: RenderState, output: string[], code = false): void => {
@@ -238,7 +248,7 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 	const main = getChunk("23");
 	if (main !== null) {
 		const content = uniqueBlocks(renderChunk(main));
-		if (content.length > 100) return { title, content };
+		if (content.length > 100) return { title, content, inputTruncated };
 	}
 
 	const parts: { order: number; text: string }[] = [];
@@ -255,5 +265,5 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 
 	const combined = parts.map((part) => part.text).join("\n\n");
 	const content = uniqueBlocks(safeTruncate(combined, MAX_RSC_CHARS));
-	return content.length > 100 ? { title, content } : null;
+	return content.length > 100 ? { title, content, inputTruncated } : null;
 }

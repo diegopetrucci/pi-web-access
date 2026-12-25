@@ -106,11 +106,11 @@ test("when a later summary overflows, the hint retrieves its missing results", a
 	assert.ok(page.details.nextOffset);
 });
 
-test("an empty trailing query cannot strand a citation cut from the preceding summary", async () => {
+async function assertFirstCitationRetrievable(padding, trailingResults) {
 	const { tools } = runtime(async (_url, init) => {
 		const { query } = JSON.parse(init.body);
-		const results = query === "last" ? [] : Array.from({ length: 8 }, (_, i) => ({
-			title: `T${i}`, url: `https://example.com/${i}${"x".repeat(1961)}END${i}`,
+		const results = query === "last" ? trailingResults : Array.from({ length: 8 }, (_, i) => ({
+			title: `T${i}`, url: `https://example.com/${i}${"x".repeat(padding)}END${i}`,
 		}));
 		return Response.json({ results });
 	});
@@ -122,4 +122,14 @@ test("an empty trailing query cannot strand a citation cut from the preceding su
 		responseId: batch.details.responseId, queryIndex: 0, offset: 12000,
 	});
 	assert.match(page.content[0].text, /END7/);
+	return batch.details.originalChars;
+}
+
+test("an empty trailing query cannot strand a citation cut from the preceding summary", async () => {
+	assert.ok(await assertFirstCitationRetrievable(1961, []) > 16_000);
+});
+
+test("a hint for a later snippet must account for the citation it displaces", async () => {
+	const length = await assertFirstCitationRetrievable(1954, [{ title: "B", url: "https://example.com/b", text: "hidden" }]);
+	assert.ok(length <= 16_000);
 });

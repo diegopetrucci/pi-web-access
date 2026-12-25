@@ -405,7 +405,8 @@ async function extractViaHttp(
 			deadline.assert();
 			if (rscResult && rscResult.content.length >= MIN_USEFUL_CONTENT) {
 				activityMonitor.logComplete(activityId, response.status);
-				return extractionResult(url, rscResult.title || title, rscResult.content, null, response.status, mimeType);
+				const warning = rscResult.inputTruncated ? "[Page exceeded the extraction input limit. Some content was permanently omitted.]\n\n" : "";
+				return extractionResult(url, rscResult.title || title, warning + rscResult.content, null, response.status, mimeType);
 			}
 
 			const defuddleResult = await tryDefuddle();

@@ -26,6 +26,16 @@ The variable is mandatory. There is no fallback to `~/.pi`, `XDG_CONFIG_HOME`, o
 
 The package declares `typebox` as a host-provided peer (`*`) so the compatible host loader can alias it to the host's own runtime module. The exact `typebox@1.3.27` entry is development-only for reproducible typechecking; it is not bundled or installed as a private runtime copy. The direct `undici` dependency requires `8.12.2` or newer.
 
+LinkeDOM's `htmlparser2@10.1.0` dependency requests [an affected version of `domutils`](https://github.com/advisories/GHSA-42h4-gpjh-8xhf). [npm applies overrides only in the root project](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#overrides). For an npm-managed host, merge the following into the host's root `package.json` before installing. Verify the resolved version with `npm ls domutils` and run `npm audit --omit=dev`.
+
+```json
+{
+  "overrides": {
+    "htmlparser2@10.1.0": { "domutils": "4.1.2" }
+  }
+}
+```
+
 ## Tools
 
 ### `web_search`
@@ -35,6 +45,8 @@ Searches Exa and returns bounded source titles and URLs. Provider snippets are s
 ### `fetch_content`
 
 Fetches up to six `http://` or `https://` URLs and extracts readable Markdown locally. It supports only the `url` and `urls` parameters. Git repositories, PDFs, images, audio/video, local files, browser cookies, and hosted extraction services are not special-cased or included.
+
+If React Server Component data exceeds the parser's input limits, the extracted text starts with a warning. Paging cannot recover omitted chunks.
 
 ### `get_search_content`
 

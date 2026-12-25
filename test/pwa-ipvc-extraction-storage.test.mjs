@@ -208,7 +208,7 @@ test("recovers useful weak RSC content locally", async () => {
 	const result = await extractContent("https://example.com/rsc", undefined, { lookup, fetch });
 	assert.equal(result.error, null);
 	assert.equal(result.title, "RSC article");
-	assert.match(result.content, /RSC article content survives/);
+	assert.equal(result.content, article.trim());
 });
 
 test("uses Defuddle only as a local fallback and resolves document.location", async () => {
@@ -404,10 +404,26 @@ test("a late RSC main chunk takes priority within the 256 chunk cap", () => {
 	const main = ["$L1fe", "$L1ff", "main".repeat(30)];
 	const fallback = [...filler, "1fe:null", "1ff:" + JSON.stringify(main[2])];
 	assert.equal(extractRSCContent(rscScript(fallback.join("\n"))).content, main[2]);
+	assert.equal(extractRSCContent(rscScript([...fallback, "23:[broken"].join("\n"))).content, main[2]);
 	for (const extra of [[], ["200:null"]]) {
 		const payload = [...filler, '1fe:"keep"', '1ff:"overflow"', ...extra, "23:" + JSON.stringify(main)];
-		assert.equal(extractRSCContent(rscScript(payload.join("\n"))).content, "keep" + main[2]);
+		const result = extractRSCContent(rscScript(payload.join("\n")));
+		assert.equal(result.content, "keep" + main[2]);
+		assert.equal(result.inputTruncated, true);
 	}
+});
+
+test("fetch warns when a late RSC main chunk displaces a reference at the total input limit", async () => {
+	await profile();
+	resetRequestOperations();
+	const filler = Array.from({ length: 7 }, (_, i) => rscScript(`${i + 2}:${"x".repeat(512_000)}`)).join("");
+	const referenced = "r".repeat(511_998);
+	const main = ["$L9", "Surviving page text. ".repeat(30)];
+	const scripts = filler + rscScript(`9:"${referenced}"\n23:${JSON.stringify(main)}`);
+	const fetch = async () => successfulResponse(`<html><body>Loading...${scripts}</body></html>`, "text/html");
+	const result = await extractContent("https://example.com/rsc-limit", undefined, { lookup, fetch });
+	assert.equal(result.error, null);
+	assert.match(result.content, /^\[.*input limit.*omitted.*\]\n\nSurviving page text/);
 });
 
 test("RSC replacements only consume their increase in size and must fit the total budget", () => {
