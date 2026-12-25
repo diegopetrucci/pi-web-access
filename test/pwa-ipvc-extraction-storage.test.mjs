@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { profile } from "../test-support/profile.mjs";
 import { spawnSync } from "node:child_process";
-import {
+import { syncBuiltinESMExports } from "node:module";
+import fs, {
 	chmodSync,
+	linkSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -14,15 +17,14 @@ import {
 	writeFileSync,
 	rmSync,
 } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, afterEach, test } from "node:test";
+import { afterEach, test } from "node:test";
 
 import {
 	boundExtractedText,
 	extractContent,
 	fetchAllContent,
+	resolveExtractionTimeoutMs,
 } from "../extract.ts";
 import { sanitizeInlineDataUris } from "../data-uri-sanitize.ts";
 import { extractRSCContent } from "../rsc-extract.ts";
@@ -39,30 +41,13 @@ import {
 	storeResult,
 } from "../storage.ts";
 
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 const originalDateNow = Date.now;
 const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
 
-function restoreEnvironment() {
+afterEach(() => {
 	Date.now = originalDateNow;
-	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
 	clearResults();
-}
-
-afterEach(restoreEnvironment);
-after(() => {
-	Date.now = originalDateNow;
 });
-
-async function profile(settings = {}) {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-ipvc-"));
-	const settingsDir = join(root, "extensions", "pi-web-access");
-	mkdirSync(settingsDir, { recursive: true });
-	writeFileSync(join(settingsDir, "settings.json"), JSON.stringify(settings));
-	process.env.PI_CODING_AGENT_DIR = root;
-	return root;
-}
 
 function restoreEntry(data) {
 	restoreFromSession({
@@ -223,7 +208,7 @@ test("recovers useful weak RSC content locally", async () => {
 	const result = await extractContent("https://example.com/rsc", undefined, { lookup, fetch });
 	assert.equal(result.error, null);
 	assert.equal(result.title, "RSC article");
-	assert.match(result.content, /RSC article content survives/);
+	assert.equal(result.content, article.trim());
 });
 
 test("uses Defuddle only as a local fallback and resolves document.location", async () => {
@@ -264,18 +249,42 @@ test("preserves weak Readability output when Defuddle reports an internal failur
 test("removes data URI payloads before direct and batched results are returned", async () => {
 	await profile();
 	resetRequestOperations();
+	const heading = `# source*data:text/plain,${"SAMPLE".repeat(200)}* heading`;
 	const fetch = async () => successfulResponse(
-		"Before ![diagram](data:image/png;base64,SGVsbG8=) after.",
+		heading + "\nBefore ![diagram](data:image/png;base64,SGVsbG8=) after.",
 	);
 
 	const direct = await extractContent("https://example.com/data", undefined, { lookup, fetch });
 	assert.equal(direct.error, null);
-	assert.equal(direct.content, "Before ![diagram]([inline data omitted]) after.");
-	assert.doesNotMatch(direct.content, /data:image|SGVsbG8=/i);
+	assert.equal(direct.title, "source[inline data omitted] heading");
+	assert.equal(direct.content, "# source*[inline data omitted] heading\nBefore ![diagram]([inline data omitted]) after.");
 
+	const batched = await fetchAllContent([direct.url, "https://example.com/other"], undefined, { lookup, fetch });
+	assert.deepEqual(batched, [direct, { ...direct, url: "https://example.com/other" }]);
+	const session = storeFetchedContentResult("clean", { ...fetchedData("clean"), urls: batched });
+	assert.equal(session.urlMetadata[0].title, direct.title);
+	assert.doesNotMatch(readFileSync(join(getFetchCacheDir(), session.fetchCache.key), "utf8"), /data:|SAMPLE|SGVsbG8=/i);
+	clearResults();
+	restoreEntry(session);
+	assert.deepEqual(getResult("clean").urls, batched);
+});
+
+test("a heading inside a multiline inline payload cannot become the page title", async () => {
+	await profile();
 	resetRequestOperations();
-	const batched = await fetchAllContent(["https://example.com/data"], undefined, { lookup, fetch });
-	assert.doesNotMatch(batched[0].content, /SGVsbG8=/);
+	const fetch = async () => successfulResponse("![diagram](data:text/plain,\n# SAMPLE\n)\n\n# Visible title");
+	const page = await extractContent("https://example.com/heading", undefined, { lookup, fetch });
+	assert.equal(page.title, "Visible title");
+	assert.doesNotMatch(page.content, /SAMPLE/);
+});
+
+test("keeps surrogate pairs whole at the title limit", async () => {
+	await profile();
+	resetRequestOperations();
+	const prefix = "x".repeat(1023);
+	const fetch = async () => successfulResponse(`# ${prefix}😀`);
+	const result = await extractContent("https://example.com/heading", undefined, { lookup, fetch });
+	assert.equal(result.title, prefix);
 });
 
 test("sanitizes quoted, parenthesized, bare, uppercase, malformed, and repeated data URIs", () => {
@@ -318,6 +327,16 @@ test("returns concise origin guidance for 404 and 410 without fallback calls", a
 	assert.equal(calls, 2, "404/410 must not invoke an extraction service");
 });
 
+test("extraction deadlines use settings unless a positive finite override is supplied", async () => {
+	await profile({ fetch: { timeout: 7 } });
+	assert.equal(resolveExtractionTimeoutMs(), 7_000);
+	assert.equal(resolveExtractionTimeoutMs({ timeoutMs: 1.1 }), 2);
+	assert.equal(resolveExtractionTimeoutMs({ timeoutMs: 200_000 }), 120_000);
+	for (const timeoutMs of [0, -1, NaN, Infinity]) {
+		assert.throws(() => resolveExtractionTimeoutMs({ timeoutMs }), /positive finite/);
+	}
+});
+
 test("enforces an extraction deadline independently of a stalled guarded request", async () => {
 	await profile({ fetch: { timeout: 30 } });
 	const fetch = async (_url, init) => new Promise((_, reject) => {
@@ -341,6 +360,20 @@ test("bounds extracted output at a line boundary and falls back to a character s
 	assert.equal(singleLine.length, 40);
 	assert.equal(singleLine.slice(-11), "[truncated]");
 	assert.match(singleLine.slice(0, -11), /^single-line content/);
+	assert.equal(boundExtractedText("x".repeat(28) + "😀".repeat(10), 40), "x".repeat(28) + "[truncated]");
+});
+
+test("a distant newline cannot discard the rest of the hard extraction budget", async () => {
+	await profile();
+	resetRequestOperations();
+	const body = "Heading\n" + "x".repeat(1_000_001);
+	const fetch = async () => successfulResponse(body);
+	const result = await extractContent("https://example.com/long", undefined, { lookup, fetch });
+	assert.equal(result.error, null);
+	assert.equal(result.content.length, 1_000_000);
+	assert.ok(result.content.startsWith(body.slice(0, 999_900)));
+	assert.match(result.content.slice(-100), /truncated.*omitted/i);
+	assert.doesNotMatch(result.content.slice(-100), /get_search_content/);
 });
 
 test("keeps RSC references cycle-safe and removes duplicate readable blocks", () => {
@@ -355,7 +388,68 @@ test("keeps RSC references cycle-safe and removes duplicate readable blocks", ()
 	const result = extractRSCContent(`<html><head><title>RSC refs</title></head><body><script>self.__next_f.push([1,${JSON.stringify(payload)}])</script></body></html>`);
 	assert.equal(result.title, "RSC refs");
 	assert.equal(result.content, repeated.trim());
-	assert.ok(result.content.length < 1000000);
+});
+
+const rscScript = (payload) => `<script>self.__next_f.push([1,${JSON.stringify(payload)}])</script>`;
+
+test("RSC compares all normalized text when deduplicating blocks", () => {
+	const prefix = "a".repeat(350);
+	const blocks = [`${prefix} first`, `${prefix}  first`, `${prefix} second`];
+	const result = extractRSCContent(rscScript("23:" + JSON.stringify(blocks.join("\n\n"))));
+	assert.equal(result.content, blocks[0] + "\n\n" + blocks[2]);
+});
+
+test("a late RSC main chunk takes priority within the 256 chunk cap", () => {
+	const filler = Array.from({ length: 254 }, (_, i) => (0x100 + i).toString(16) + ":null");
+	const main = ["$L1fe", "$L1ff", "main".repeat(30)];
+	const fallback = [...filler, "1fe:null", "1ff:" + JSON.stringify(main[2])];
+	assert.equal(extractRSCContent(rscScript(fallback.join("\n"))).content, main[2]);
+	assert.equal(extractRSCContent(rscScript([...fallback, "23:[broken"].join("\n"))).content, main[2]);
+	for (const extra of [[], ["200:null"]]) {
+		const payload = [...filler, '1fe:"keep"', '1ff:"overflow"', ...extra, "23:" + JSON.stringify(main)];
+		const result = extractRSCContent(rscScript(payload.join("\n")));
+		assert.equal(result.content, "keep" + main[2]);
+		assert.equal(result.inputTruncated, true);
+	}
+});
+
+test("fetch warns when a late RSC main chunk displaces a reference at the total input limit", async () => {
+	await profile();
+	resetRequestOperations();
+	const filler = Array.from({ length: 7 }, (_, i) => rscScript(`${i + 2}:${"x".repeat(512_000)}`)).join("");
+	const referenced = "r".repeat(511_998);
+	const main = ["$L9", "Surviving page text. ".repeat(30)];
+	const scripts = filler + rscScript(`9:"${referenced}"\n23:${JSON.stringify(main)}`);
+	const fetch = async () => successfulResponse(`<html><body>Loading...${scripts}</body></html>`, "text/html");
+	const result = await extractContent("https://example.com/rsc-limit", undefined, { lookup, fetch });
+	assert.equal(result.error, null);
+	assert.match(result.content, /^\[.*input limit.*omitted.*\]\n\nSurviving page text/);
+});
+
+test("RSC replacements only consume their increase in size and must fit the total budget", () => {
+	const filler = Array.from({ length: 7 }, (_, i) => rscScript(`${i + 2}:${"x".repeat(512_000)}`)).join("");
+	const main = JSON.stringify("$L1");
+	const replacement = "a".repeat(200);
+	const remaining = 512_000 - main.length - JSON.stringify(replacement).length;
+	const payload = [
+		"23:" + main, '1:"small"', "9:" + "x".repeat(remaining),
+		"1:" + JSON.stringify(replacement), "1:" + JSON.stringify(replacement + "!"),
+	];
+	assert.equal(extractRSCContent(filler + rscScript(payload.join("\n"))).content, replacement);
+	const lateMain = "9:" + "x".repeat(512_000) + "\n23:" + JSON.stringify(replacement);
+	assert.equal(extractRSCContent(filler + rscScript(lateMain)).content, replacement);
+});
+
+test("RSC bounds rendered text and joined fallback chunks without splitting surrogate pairs", () => {
+	const first = "a".repeat(499_999);
+	for (const main of [true, false]) {
+		const second = "b".repeat(main ? 500_000 : 499_998) + "😀";
+		const payload = [`1:"${first}"`, `2:"${second}"`];
+		if (main) payload.push('23:["$L1","$L2"]');
+		const result = extractRSCContent(rscScript(payload.join("\n")));
+		assert.equal(result.content.length, 999_999);
+		assert.equal(result.content.isWellFormed(), true);
+	}
 });
 
 test("bounds adversarial RSC amplification with shared output, work, and depth budgets", () => {
@@ -385,7 +479,8 @@ test("bounds adversarial RSC amplification with shared output, work, and depth b
 	assert.equal(extractRSCContent(`<script>self.__next_f.push([1,${JSON.stringify(deepPayload)}])</script>`), null);
 });
 
-test("parser dependencies remain unloaded until extraction and Defuddle remains fallback-only", () => {
+test("parser dependencies remain unloaded until extraction and Defuddle remains fallback-only", async () => {
+	await profile();
 	const extractUrl = new URL("../extract.ts", import.meta.url).href;
 	const child = spawnSync(process.execPath, ["--input-type=module"], {
 		encoding: "utf8",
@@ -401,7 +496,6 @@ test("parser dependencies remain unloaded until extraction and Defuddle remains 
 					return nextResolve(specifier, context);
 				},
 			});
-			process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(process.cwd())};
 			const { extractContent } = await import(${JSON.stringify(extractUrl)});
 			assert.deepEqual(loaded, []);
 			const plainFetch = async (_url) => new Response("plain", { headers: { "content-type": "text/plain" } });
@@ -412,10 +506,6 @@ test("parser dependencies remain unloaded until extraction and Defuddle remains 
 				{ headers: { "content-type": "text/html" } },
 			);
 			await extractContent("https://example.com/html", undefined, { fetch: htmlFetch, lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
-			assert.equal(loaded.includes("linkedom"), true);
-			assert.equal(loaded.includes("@mozilla/readability"), true);
-			assert.equal(loaded.includes("turndown"), true);
-			assert.equal(loaded.includes("defuddle/node"), false);
 			console.log(JSON.stringify(loaded));
 		`,
 	});
@@ -440,7 +530,8 @@ test("stores full fetch content externally and publishes a compact session ref",
 	assert.equal(getFetchCacheDir(), join(root, "cache", "pi-web-access"));
 	assert.equal(statSync(getFetchCacheDir()).mode & 0o777, 0o700);
 	assert.equal(statSync(join(getFetchCacheDir(), session.fetchCache.key)).mode & 0o777, 0o600);
-	assert.equal(readFileSync(join(getFetchCacheDir(), session.fetchCache.key), "utf8").includes(content), true);
+	assert.deepEqual(readdirSync(getFetchCacheDir()), [session.fetchCache.key]);
+	assert.equal(JSON.parse(readFileSync(join(getFetchCacheDir(), session.fetchCache.key), "utf8")).urls[0].content, content);
 
 	clearResults();
 	restoreEntry(session);
@@ -695,7 +786,6 @@ test("bounds aggregate session restore across legacy, search, and compact record
 	const restored = getAllResults();
 	assert.equal(restored.length, 128);
 	assert.ok(indexedReads <= 128 * 4, `restore read ${indexedReads} branch entries`);
-	assert.ok(indexedReads < entries.length, "restore must not traverse the whole oversized branch");
 	assert.equal(restored.find((entry) => entry.id === "duplicate-search").queries[0].query, "newest duplicate");
 	assert.deepEqual(restored.filter((entry) => entry.type === "fetch" && entry.fetchCache).map((entry) => entry.id), Array.from({ length: 20 }, (_, index) => `compact-${index}`));
 	assert.deepEqual(restored.filter((entry) => entry.type === "fetch" && entry.urls).map((entry) => entry.id), ["legacy-5", "legacy-6", "legacy-7"]);
@@ -705,15 +795,40 @@ test("bounds aggregate session restore across legacy, search, and compact record
 
 	const normalizedBytes = restored.reduce((total, entry) => total + Buffer.byteLength(JSON.stringify(entry), "utf8"), 0);
 	assert.ok(normalizedBytes <= 16 * 1024 * 1024, `normalized restore is ${normalizedBytes} bytes`);
-	assert.ok(restored.length <= 128);
 });
 
-test("uses exclusive atomic temp writes and leaves no temp artifacts", async () => {
+test("a colliding temporary file is neither overwritten nor removed", async (t) => {
 	await profile();
-	const session = storeFetchedContentResult("atomic", fetchedData("atomic", "atomic content"));
-	const files = readdirSync(getFetchCacheDir());
-	assert.deepEqual(files, [session.fetchCache.key]);
-	assert.equal(JSON.parse(readFileSync(join(getFetchCacheDir(), session.fetchCache.key), "utf8")).urls[0].content, "atomic content");
+	const open = fs.openSync;
+	let collision;
+	t.mock.method(fs, "openSync", (path, ...args) => {
+		if (!collision && path.endsWith(".tmp")) {
+			collision = path;
+			writeFileSync(path, "already in use");
+		}
+		return open(path, ...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const session = storeFetchedContentResult("collision", fetchedData("collision"));
+		assert.equal(session.fetchCacheError, "Failed to write fetched content cache");
+		assert.equal(readFileSync(collision, "utf8"), "already in use");
+	} finally {
+		t.mock.restoreAll();
+		syncBuiltinESMExports();
+	}
+});
+
+test("replacing a cached ID leaves the previous file intact for existing readers", async () => {
+	const root = await profile();
+	const original = storeFetchedContentResult("replaced", fetchedData("replaced", "before"));
+	const path = join(getFetchCacheDir(), original.fetchCache.key);
+	const previous = join(root, "previous.json");
+	linkSync(path, previous);
+	const updated = storeFetchedContentResult("replaced", fetchedData("replaced", "after"));
+	assert.equal(updated.fetchCache.key, original.fetchCache.key);
+	assert.equal(JSON.parse(readFileSync(previous, "utf8")).urls[0].content, "before");
+	assert.equal(JSON.parse(readFileSync(path, "utf8")).urls[0].content, "after");
 });
 
 test("cleans up temporary files when an atomic rename cannot replace the target", async () => {

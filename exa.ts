@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { safeTruncate } from "./text-bounds.ts";
 import { activityMonitor } from "./activity.ts";
 import { fetchRemoteUrl, type FetchImplementation } from "./ssrf-protection.ts";
 import {
@@ -7,6 +9,7 @@ import {
 	redactText,
 	type WebSettings,
 } from "./settings.ts";
+
 export interface SearchResult {
 	title: string;
 	url: string;
@@ -48,15 +51,9 @@ const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const EXA_MCP_ADVANCED_TOOL = "web_search_advanced_exa";
 const EXA_MCP_BASIC_TOOL = "web_search_exa";
 
-interface WebSearchConfig extends WebSettings {
-	exaApiKey?: unknown;
-}
-
 interface ExaSearchItem {
 	title?: unknown;
 	url?: unknown;
-	publishedDate?: unknown;
-	author?: unknown;
 	text?: unknown;
 	highlights?: unknown;
 }
@@ -79,20 +76,12 @@ interface ExaMcpRpcResponse {
 
 export type ExaSearchResult = SearchResponse | null;
 
-type McpParsedResult = { title: string; url: string; content: string };
-
 function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
 function isAbortMessage(message: string): boolean {
 	return /abort|cancel/i.test(message);
-}
-
-function loadConfig(): WebSearchConfig {
-	// Settings are intentionally not cached: a rotated key must take effect on
-	// the next request without restarting the extension.
-	return readSettings() as WebSearchConfig;
 }
 
 function invalidCredential(name: string, reason: string): Error {
@@ -112,7 +101,7 @@ function validateCredential(name: string, value: unknown): string | null {
 	return normalized;
 }
 
-function configuredApiKey(settings: WebSearchConfig): string | null {
+function configuredApiKey(settings: WebSettings): string | null {
 	if (!Object.prototype.hasOwnProperty.call(settings, "exaApiKey")) return null;
 	return validateCredential("exaApiKey", settings.exaApiKey);
 }
@@ -124,7 +113,7 @@ function environmentApiKey(): string | null {
 
 /** Isolated settings take precedence over the process environment. */
 function getApiKey(): string | null {
-	const configured = configuredApiKey(loadConfig());
+	const configured = configuredApiKey(readSettings());
 	return configured ?? environmentApiKey();
 }
 
@@ -236,12 +225,12 @@ function exaSearchArgs(query: string, options: SearchOptions): Record<string, un
 
 function boundedText(value: unknown, maximum: number): string {
 	if (typeof value !== "string") return "";
-	return value.replace(/\s+/g, " ").trim().slice(0, maximum);
+	return safeTruncate(value.replace(/\s+/g, " ").trim(), maximum);
 }
 
 function boundedMetadata(value: unknown, maximum: number): string {
 	if (typeof value !== "string") return "";
-	return value.trim().slice(0, maximum);
+	return safeTruncate(value.trim(), maximum);
 }
 
 function fallbackSourceLabel(url: string | undefined, fallbackIndex: number): string {
@@ -278,8 +267,7 @@ function resultSnippet(item: ExaSearchItem): string {
 	return boundedText(item.text, MAX_EXA_TEXT_CHARS);
 }
 
-function mapResults(results: ExaSearchItem[] | undefined, limit: number): SearchResult[] {
-	if (!Array.isArray(results)) return [];
+function mapResults(results: ExaSearchItem[], limit: number): SearchResult[] {
 	const mapped: SearchResult[] = [];
 	for (const item of results.slice(0, limit)) {
 		if (!item) continue;
@@ -292,10 +280,6 @@ function mapResults(results: ExaSearchItem[] | undefined, limit: number): Search
 		});
 	}
 	return mapped;
-}
-
-function toSearchResponse(results: SearchResult[]): SearchResponse {
-	return { results };
 }
 
 type McpErrorKind = "compatibility" | "rate-limit" | "provider";
@@ -322,7 +306,7 @@ function isCompatibilityFailure(error: unknown): boolean {
 	return error instanceof ExaMcpError && error.kind === "compatibility";
 }
 
-function parseMcpResults(text: string): McpParsedResult[] | null {
+function parseMcpResults(text: string): ExaSearchItem[] | null {
 	const blocks = text.split(/(?=^Title: )/m).filter((block) => block.trim().length > 0);
 	const parsed = blocks.map((block) => {
 		const title = block.match(/^Title: (.+)/m)?.[1]?.trim() ?? "";
@@ -338,43 +322,41 @@ function parseMcpResults(text: string): McpParsedResult[] | null {
 			}
 		}
 		content = content.replace(/\n---\s*$/, "").trim();
-		return { title, url, content };
+		return { title, url, text: content };
 	}).filter((result) => result.url.length > 0);
 	return parsed.length > 0 ? parsed : null;
 }
 
-function parseJsonMcpResults(text: string): ExaSearchItem[] | null {
+function parseJson(text: string): unknown {
 	try {
-		const parsed: unknown = JSON.parse(text);
-		if (Array.isArray(parsed)) return parsed as ExaSearchItem[];
-		if (!parsed || typeof parsed !== "object") return null;
-		const results = (parsed as ExaSearchResponse).results;
-		return Array.isArray(results) ? results : null;
+		return JSON.parse(text);
 	} catch {
 		return null;
 	}
 }
 
-function mapMcpResults(results: McpParsedResult[], limit: number): SearchResult[] {
-	const mapped: SearchResult[] = [];
-	for (const result of results.slice(0, limit)) {
-		const url = resultUrl(result.url);
-		if (!url) continue;
-		mapped.push({
-			title: resultTitle(result.title, url, mapped.length + 1),
-			url,
-			snippet: boundedText(result.content, MAX_EXA_TEXT_CHARS),
-		});
-	}
-	return mapped;
+function parseMcpPayload(text: string, limit: number): SearchResponse {
+	const parsed = parseJson(text) as ExaSearchResponse | ExaSearchItem[] | null;
+	const items = Array.isArray(parsed) ? parsed : parsed?.results;
+	const results = Array.isArray(items) ? items : parseMcpResults(text);
+	if (!results) throw new ExaMcpError("Exa MCP returned an invalid search response", "provider");
+	return { results: mapResults(results, limit) };
 }
 
-function parseMcpPayload(text: string, limit: number): SearchResponse {
-	const jsonResults = parseJsonMcpResults(text);
-	if (jsonResults !== null) return toSearchResponse(mapResults(jsonResults, limit));
-	const textResults = parseMcpResults(text);
-	if (textResults) return toSearchResponse(mapMcpResults(textResults, limit));
-	throw new ExaMcpError("Exa MCP returned an invalid search response", "provider");
+function parseMcpCandidate(text: string): ExaMcpRpcResponse | null {
+	const parsed = parseJson(text) as ExaMcpRpcResponse | null;
+	if (!parsed) return null;
+	const { error, result } = parsed;
+	if (error !== undefined) {
+		if (!error || (typeof error.message !== "string" && error.message !== undefined)) return null;
+		return typeof error.code === "number" || typeof error.message === "string" ? parsed : null;
+	}
+	if (result?._meta?.["ai.exa/rateLimited"] === true) return parsed;
+	if (!Array.isArray(result?.content) || (result.isError !== undefined && typeof result.isError !== "boolean")) return null;
+	if (result.content.some((item) =>
+		typeof item?.type !== "string" || (item.type === "text" && typeof item.text !== "string"),
+	)) return null;
+	return parsed;
 }
 
 const MCP_MAX_RETRY_AFTER_MS = 5000;
@@ -392,19 +374,13 @@ function parseRetryAfterMs(value: string | null, now = Date.now()): number | nul
 	return Number.isFinite(date) ? Math.max(0, date - now) : null;
 }
 
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-	if (signal?.aborted) return Promise.reject(new Error("Aborted"));
-	return new Promise((resolve, reject) => {
-		const onAbort = () => {
-			clearTimeout(timer);
-			reject(new Error("Aborted"));
-		};
-		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
-		signal?.addEventListener("abort", onAbort, { once: true });
-	});
+async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+	try {
+		await delay(ms, undefined, { signal });
+	} catch (error) {
+		if (error instanceof Error && error.name === "AbortError") throw new Error("Aborted");
+		throw error;
+	}
 }
 
 /**
@@ -462,7 +438,7 @@ export async function callExaMcp(
 		// Consume the bounded body so the guarded response deadline can close,
 		// while keeping rate-limit guidance concise and body-free.
 		const body = await response.text().catch(() => "");
-		const safeBody = redactText(body, secrets).slice(0, 300);
+		const safeBody = safeTruncate(redactText(body, secrets), 300);
 		const compatibility = response.status < 500 &&
 			(response.status === 404 || isCompatibilityMessage(body));
 		throw new ExaMcpError(
@@ -472,34 +448,18 @@ export async function callExaMcp(
 	}
 
 	const body = redactText(await response.text(), secrets);
-	const dataLines = body.split("\n").filter((line) => line.startsWith("data:"));
-
 	let parsed: ExaMcpRpcResponse | null = null;
-	for (const line of dataLines) {
+	for (const line of body.split("\n")) {
+		if (!line.startsWith("data:")) continue;
 		const payload = line.slice(5).trim();
 		if (!payload) continue;
-		try {
-			const candidate = JSON.parse(payload) as ExaMcpRpcResponse;
-			if (candidate && (candidate.result !== undefined || candidate.error !== undefined)) {
-				parsed = candidate;
-				break;
-			}
-		} catch {
-			// SSE streams can include non-JSON event lines; continue to the next one.
-		}
+		parsed = parseMcpCandidate(payload);
+		if (parsed) break;
 	}
-
+	parsed ??= parseMcpCandidate(body);
 	if (!parsed) {
-		try {
-			const candidate = JSON.parse(body) as ExaMcpRpcResponse;
-			if (candidate && (candidate.result !== undefined || candidate.error !== undefined)) {
-				parsed = candidate;
-			}
-		} catch {
-		}
+		throw new ExaMcpError(body.trim() ? "Exa MCP returned an invalid search response" : "Exa MCP returned an empty response", "provider");
 	}
-
-	if (!parsed) throw new ExaMcpError("Exa MCP returned an empty response", "provider");
 
 	if (parsed.error) {
 		const codeValue = typeof parsed.error.code === "number" ? parsed.error.code : undefined;
@@ -634,12 +594,14 @@ export async function searchWithExa(query: string, options: SearchOptions = {}):
 		if (!response.ok) {
 			const body = await response.text().catch(() => "");
 			if (response.status === 429) throw new Error(rateLimitMessage("API"));
-			throw new Error(`Exa API error ${response.status}: ${redactText(body, secretsFor(apiKey)).slice(0, 300)}`);
+			throw new Error(`Exa API error ${response.status}: ${safeTruncate(redactText(body, secretsFor(apiKey)), 300)}`);
 		}
 
-		const data = await response.json() as ExaSearchResponse;
+		const data = parseJson(await response.text()) as ExaSearchResponse | null;
+		if (!Array.isArray(data?.results)) throw new Error("Exa API returned an invalid search response");
+		const results = mapResults(data.results, normalizeExaResultCount(normalizedOptions.numResults));
 		activityMonitor.logComplete(activityId, response.status);
-		return toSearchResponse(mapResults(data.results, normalizeExaResultCount(normalizedOptions.numResults)));
+		return { results };
 	} catch (err) {
 		const message = redactText(errorText(err), secretsFor(apiKey));
 		if (isAbortMessage(message)) activityMonitor.logComplete(activityId, 0);

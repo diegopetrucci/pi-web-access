@@ -1,4 +1,3 @@
-// Types
 export interface ActivityEntry {
 	id: string;
 	type: "api" | "fetch";

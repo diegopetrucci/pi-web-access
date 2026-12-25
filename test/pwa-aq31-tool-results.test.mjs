@@ -1,35 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { afterEach, test } from "node:test";
+import { profile } from "../test-support/profile.mjs";
+import { beforeEach, test } from "node:test";
 
-import { resetRequestOperations } from "../request-budget.ts";
-import { clearResults, storeResult } from "../storage.ts";
-import registerRuntime from "../web-tools.ts";
+import { storeResult } from "../storage.ts";
+import { runtime } from "../test-support/runtime.mjs";
 
-const originalFetch = globalThis.fetch;
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-
-async function profile() {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-aq31-"));
-	await mkdir(join(root, "extensions", "pi-web-access"), { recursive: true });
-	await writeFile(join(root, "extensions", "pi-web-access", "settings.json"), JSON.stringify({ exaApiKey: "test-key" }));
-	process.env.PI_CODING_AGENT_DIR = root;
-}
-
-function runtime() {
-	const fetch = globalThis.fetch;
-	const tools = new Map();
-	registerRuntime({ registerTool(d) { tools.set(d.name, d); }, on() {}, appendEntry() {}, sendMessage() {} }, { fetch });
-	return tools;
-}
+beforeEach(() => profile({ exaApiKey: "test-key" }));
 
 const theme = { fg: (_c, t) => t, bold: (t) => t };
 const rendered = (component) => component.render(200).join("\n");
 
-function mockFetch({ results = [], searchFails = (body) => false } = {}) {
-	globalThis.fetch = async (url, init) => {
+function mockFetch({ results = [], searchFails = () => false } = {}) {
+	return async (url, init) => {
 		const target = String(url);
 		if (target === "https://api.exa.ai/search") {
 			if (searchFails(String(init?.body ?? ""))) return new Response("nope", { status: 500 });
@@ -40,18 +22,8 @@ function mockFetch({ results = [], searchFails = (body) => false } = {}) {
 	};
 }
 
-afterEach(() => {
-	globalThis.fetch = originalFetch;
-	clearResults();
-	resetRequestOperations();
-	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-});
-
 test("error paths set isError", async () => {
-	await profile();
-	mockFetch({ searchFails: () => true });
-	const tools = runtime();
+	const { tools } = runtime(mockFetch({ searchFails: () => true }));
 	const run = (name, args) => tools.get(name).execute("c", args);
 	assert.equal((await run("web_search", {})).isError, true);
 	assert.equal((await run("fetch_content", {})).isError, true);
@@ -64,12 +36,9 @@ test("error paths set isError", async () => {
 });
 
 test("zero-result searches and partial successes are not errors", async () => {
-	await profile();
-	mockFetch({ results: [] });
-	let tools = runtime();
-	assert.equal((await tools.get("web_search").execute("c", { query: "none" })).isError, undefined);
-	mockFetch({ searchFails: (body) => body.includes("bad") });
-	tools = runtime();
+	const empty = runtime(mockFetch());
+	assert.equal((await empty.tools.get("web_search").execute("c", { query: "none" })).isError, undefined);
+	const { tools } = runtime(mockFetch({ searchFails: (body) => body.includes("bad") }));
 	assert.equal((await tools.get("web_search").execute("c", { queries: ["good", "bad"] })).isError, undefined);
 	const batch = await tools.get("fetch_content").execute("c", { urls: ["https://example.com/ok", "https://example.com/failure"] });
 	assert.equal(batch.isError, undefined);
@@ -77,9 +46,7 @@ test("zero-result searches and partial successes are not errors", async () => {
 });
 
 test("empty queries array falls back to query in execute and renderCall", async () => {
-	await profile();
-	mockFetch({ results: [{ title: "T", url: "https://example.com/a" }] });
-	const tools = runtime();
+	const { tools } = runtime(mockFetch({ results: [{ title: "T", url: "https://example.com/a" }] }));
 	const result = await tools.get("web_search").execute("c", { queries: [], query: "fallback" });
 	assert.equal(result.isError, undefined);
 	assert.deepEqual(result.details.queries, ["fallback"]);
@@ -87,8 +54,7 @@ test("empty queries array falls back to query in execute and renderCall", async 
 });
 
 test("sole stored query needs no selector; multi-query still does", async () => {
-	await profile();
-	const tools = runtime();
+	const { tools } = runtime();
 	const entry = (query) => ({ query, error: null, results: [{ title: query, url: "https://example.com/" + query, snippet: "snip" }] });
 	storeResult("one", { id: "one", type: "search", timestamp: Date.now(), queries: [entry("alpha")] });
 	storeResult("two", { id: "two", type: "search", timestamp: Date.now(), queries: [entry("alpha"), entry("beta")] });
@@ -98,4 +64,72 @@ test("sole stored query needs no selector; multi-query still does", async () => 
 	const bad = await tools.get("get_search_content").execute("c", { responseId: "two" });
 	assert.equal(bad.isError, true);
 	assert.equal(bad.details.error, "No query specified");
+});
+
+test("continuation hints point to the first retrievable material in a mixed batch", async () => {
+	const { tools } = runtime(mockFetch({ searchFails: body => body.includes("bad"), results: [
+		{ title: "Good", url: "https://example.com/ok", text: "omitted passage" },
+	] }));
+	for (const [name, args, indexKey, expected] of [
+		["fetch_content", { urls: ["https://example.com/failure", "https://example.com/ok"] }, "urlIndex", /page body/],
+		["web_search", { queries: ["bad", "good"] }, "queryIndex", /omitted passage/],
+	]) {
+		const batch = await tools.get(name).execute("c", args);
+		const index = Number(batch.content[0].text.match(new RegExp(indexKey + ":(\\d+)"))[1]);
+		assert.equal(index, 1);
+		const page = await tools.get("get_search_content").execute("c", { responseId: batch.details.responseId, [indexKey]: index });
+		assert.match(page.content[0].text, expected);
+	}
+});
+
+test("collapsed web_search distinguishes all failed queries from zero results", async () => {
+	const tool = runtime(mockFetch({ searchFails: body => body.includes("bad") })).tools.get("web_search");
+	const colored = { ...theme, fg: (color, t) => color + " " + t };
+	const summary = async query => rendered(tool.renderResult(await tool.execute("c", { query }), { expanded: false }, colored));
+	assert.match(await summary("bad"), /error .*failed/i);
+	assert.match(await summary("empty"), /success 0 sources/);
+});
+
+test("when a later summary overflows, the hint retrieves its missing results", async () => {
+	const { tools } = runtime(async (_url, init) => {
+		const { query } = JSON.parse(init.body);
+		const results = query === "small" ? [{ url: "https://example.com/visible" }]
+			: Array.from({ length: 10 }, (_, i) => ({ title: "Long " + i, url: "https://example.com/" + i + "a".repeat(1950) }));
+		return Response.json({ results });
+	});
+	const batch = await tools.get("web_search").execute("c", { queries: ["small", "large"], numResults: 10 });
+	assert.equal(batch.details.truncated, true);
+	assert.doesNotMatch(batch.content[0].text, /Long 9/);
+	const queryIndex = Number(batch.content[0].text.match(/queryIndex:(\d+)/)[1]);
+	const page = await tools.get("get_search_content").execute("c", { responseId: batch.details.responseId, queryIndex });
+	assert.equal(page.details.query, "large");
+	assert.ok(page.details.nextOffset);
+});
+
+async function assertFirstCitationRetrievable(padding, trailingResults) {
+	const { tools } = runtime(async (_url, init) => {
+		const { query } = JSON.parse(init.body);
+		const results = query === "last" ? trailingResults : Array.from({ length: 8 }, (_, i) => ({
+			title: `T${i}`, url: `https://example.com/${i}${"x".repeat(padding)}END${i}`,
+		}));
+		return Response.json({ results });
+	});
+	const batch = await tools.get("web_search").execute("c", { queries: ["first", "last"], numResults: 10 });
+	assert.equal(batch.details.truncated, true);
+	assert.doesNotMatch(batch.content[0].text, /END7/);
+	assert.match(batch.content[0].text, /queryIndex:0/);
+	const page = await tools.get("get_search_content").execute("c", {
+		responseId: batch.details.responseId, queryIndex: 0, offset: 12000,
+	});
+	assert.match(page.content[0].text, /END7/);
+	return batch.details.originalChars;
+}
+
+test("an empty trailing query cannot strand a citation cut from the preceding summary", async () => {
+	assert.ok(await assertFirstCitationRetrievable(1961, []) > 16_000);
+});
+
+test("a hint for a later snippet must account for the citation it displaces", async () => {
+	const length = await assertFirstCitationRetrievable(1954, [{ title: "B", url: "https://example.com/b", text: "hidden" }]);
+	assert.ok(length <= 16_000);
 });

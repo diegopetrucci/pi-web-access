@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 
@@ -60,38 +60,17 @@ function parsePackOutput(output) {
 	return pack;
 }
 
-async function findInstalledPackages(root, name) {
-	const matches = [];
-	const visit = async (directory) => {
-		let entries;
-		try {
-			entries = await readdir(directory, { withFileTypes: true });
-		} catch (error) {
-			if (error?.code === "ENOENT") return;
-			throw error;
-		}
-		for (const entry of entries) {
-			if (!entry.isDirectory()) continue;
-			const child = join(directory, entry.name);
-			if (entry.name === name && entry.name !== "node_modules" && directory.endsWith("node_modules")) {
-				matches.push(child);
-				continue;
-			}
-			if (entry.name === "node_modules" || directory === root || directory.endsWith("node_modules")) await visit(child);
-		}
-	};
-	await visit(root);
-	return matches;
-}
-
-async function loadThroughHost(indexPath, hostProfile, hostCwd) {
+async function loadThroughHost(packageRoot, hostProfile, hostCwd) {
+	const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
+	// Directory discovery falls back to index.ts even when the declared paths are broken.
+	const entries = manifest.pi.extensions.map((entry) => resolve(packageRoot, entry));
 	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 	const previousSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR;
 	process.env.PI_CODING_AGENT_DIR = hostProfile;
 	process.env.PI_CODING_AGENT_SESSION_DIR = join(hostProfile, "sessions");
 	try {
 		const { loadExtensions } = await import(pathToFileURL(hostLoaderPath).href);
-		return await loadExtensions([indexPath], hostCwd);
+		return await loadExtensions(entries, hostCwd);
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
@@ -145,14 +124,15 @@ test("packed peer installs keep TypeBox host-provided and load through the pinne
 			() => omittedRequire.resolve("typebox"),
 			(error) => error?.code === "MODULE_NOT_FOUND" && error.message.includes("typebox"),
 		);
-		assert.deepEqual(await findInstalledPackages(omittedDir, "typebox"), []);
+		const installed = await readdir(omittedDir, { recursive: true, withFileTypes: true });
+		assert.deepEqual(installed.filter((entry) => entry.name === "typebox" && basename(entry.parentPath) === "node_modules"), []);
 		assert.equal(existsSync(join(omittedPackageRoot, "node_modules", "typebox")), false);
 
 		const hostRequire = createRequire(hostLoaderPath);
 		const hostTypebox = hostRequire.resolve("typebox");
 		assert.equal(relative(omittedPackageRoot, hostTypebox).startsWith(".."), true);
 		assert.equal(existsSync(hostTypebox), true);
-		const loaded = await loadThroughHost(join(omittedPackageRoot, "index.ts"), hostProfile, hostCwd);
+		const loaded = await loadThroughHost(omittedPackageRoot, hostProfile, hostCwd);
 		assert.deepEqual(loaded.errors, []);
 		assert.equal(loaded.extensions.length, 1);
 		assert.deepEqual([...loaded.extensions[0].tools.keys()], ["web_search", "fetch_content", "get_search_content"]);

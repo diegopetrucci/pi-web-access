@@ -1,51 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { afterEach, test } from "node:test";
+import { profile } from "../test-support/profile.mjs";
+import { test } from "node:test";
 import { Check } from "typebox/value";
 
 import { MAX_INLINE_CONTENT_CHARS, MIN_INLINE_CONTENT_CHARS, getMaxInlineContentChars } from "../settings.ts";
 import { remainingRequestOperations, resetRequestOperations } from "../request-budget.ts";
-import { clearResults, storeResult } from "../storage.ts";
-import registerRuntime from "../web-tools.ts";
+import { fetchRemoteUrl } from "../ssrf-protection.ts";
+import { storeResult } from "../storage.ts";
+import register from "../index.ts";
+import { runtime, text } from "../test-support/runtime.mjs";
 
-const originalFetch = globalThis.fetch;
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-
-async function profile(settings = {}) {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-sgm9-"));
-	await mkdir(join(root, "extensions", "pi-web-access"), { recursive: true });
-	await writeFile(join(root, "extensions", "pi-web-access", "settings.json"), JSON.stringify(settings));
-	process.env.PI_CODING_AGENT_DIR = root;
-	return root;
-}
-
-function runtime(fetch) {
-	const tools = new Map();
-	const events = new Map();
-	const entries = [];
-	const messages = [];
-	registerRuntime({
-		registerTool(definition) { tools.set(definition.name, definition); },
-		on(event, handler) { events.set(event, handler); },
-		appendEntry(type, data) { entries.push({ type, data }); },
-		sendMessage(message) { messages.push(message); },
-	}, fetch ? { fetch } : undefined);
-	return { tools, events, entries, messages };
-}
-
-function text(result) {
-	return result.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
-}
-
-function installFetch({ searchResults = [], pages = new Map(), failing = false } = {}) {
-	const fetch = async (url) => {
+function mockFetch({ searchResults = [], pages = new Map() } = {}) {
+	return async (url) => {
 		const target = String(url);
 		if (target === "https://api.exa.ai/search") {
 			return new Response(JSON.stringify({ results: searchResults }), { status: 200 });
 		}
-		if (failing || target.includes("/failure")) {
+		if (target.includes("/failure")) {
 			return new Response("provider-parser-diagnostic-secret", { status: 500, statusText: "Upstream failure" });
 		}
 		return new Response(pages.get(target) ?? "short page", {
@@ -53,17 +24,7 @@ function installFetch({ searchResults = [], pages = new Map(), failing = false }
 			headers: { "content-type": "text/plain" },
 		});
 	};
-	globalThis.fetch = fetch;
-	return fetch;
 }
-
-afterEach(() => {
-	globalThis.fetch = originalFetch;
-	clearResults();
-	resetRequestOperations();
-	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-});
 
 test("settings use a 12000 default, accept 512 through 30000, and reject malformed values", async () => {
 	await profile();
@@ -80,6 +41,15 @@ test("settings use a 12000 default, accept 512 through 30000, and reject malform
 test("runtime registers exactly three bounded schemas with integer limits and one literal findText", () => {
 	const { tools } = runtime();
 	assert.deepEqual([...tools.keys()], ["web_search", "fetch_content", "get_search_content"]);
+	const lazy = new Map();
+	register({ on() {}, registerTool(tool) { lazy.set(tool.name, tool); } });
+	assert.deepEqual([...lazy.keys()], [...tools.keys()]);
+	for (const [name, tool] of tools) {
+		for (const field of ["label", "description", "promptSnippet", "parameters", "prepareArguments"]) {
+			assert.deepEqual(lazy.get(name)[field], tool[field], name + "." + field);
+		}
+	}
+	assert.match(lazy.get("get_search_content").parameters.properties.limit.description, /maxInlineContentChars/);
 	assert.equal(typeof tools.get("web_search").prepareArguments, "function");
 	const search = tools.get("web_search").parameters.properties;
 	const fetch = tools.get("fetch_content").parameters.properties;
@@ -182,9 +152,8 @@ test("fetch_content defaults to 12000, stays below its configured hard ceiling, 
 	const page = Array.from({ length: 900 }, (_, index) => `line-${index} ${"content ".repeat(20)}`).join("\n");
 	const pages = new Map([["https://93.184.216.34/long", page], ["https://93.184.216.34/short", "short content"]]);
 	await profile();
-	const fetch = installFetch({ pages });
+	const fetch = mockFetch({ pages });
 	const { tools } = runtime(fetch);
-	resetRequestOperations();
 	const long = await tools.get("fetch_content").execute("call", { url: "https://93.184.216.34/long" });
 	assert.ok(text(long).length <= 12_000);
 	assert.equal(long.details.truncated, true);
@@ -192,7 +161,6 @@ test("fetch_content defaults to 12000, stays below its configured hard ceiling, 
 	assert.match(text(long), /get_search_content/);
 	assert.match(text(long), /line-\d+/);
 
-	resetRequestOperations();
 	const short = await tools.get("fetch_content").execute("call", { url: "https://93.184.216.34/short" });
 	assert.equal(text(short), "short content");
 	assert.equal(short.details.responseId, undefined);
@@ -201,9 +169,8 @@ test("fetch_content defaults to 12000, stays below its configured hard ceiling, 
 
 test("fetch_content keeps the retrieval handle when the configured minimum truncates the first page", async () => {
 	await profile({ maxInlineContentChars: 512 });
-	const fetch = installFetch({ pages: new Map([["https://93.184.216.34/minimum", "minimum-source ".repeat(100)]]) });
+	const fetch = mockFetch({ pages: new Map([["https://93.184.216.34/minimum", "minimum-source ".repeat(100)]]) });
 	const { tools } = runtime(fetch);
-	resetRequestOperations();
 	const result = await tools.get("fetch_content").execute("call", { url: "https://93.184.216.34/minimum" });
 	assert.equal(result.details.truncated, true);
 	assert.ok(result.details.responseId);
@@ -215,11 +182,10 @@ test("fetch_content honors a valid 30000 ceiling, caps six URLs, and keeps diagn
 	const page = "long line ".repeat(5_000);
 	const pages = new Map([["https://93.184.216.34/long", page]]);
 	await profile({ maxInlineContentChars: 30_000 });
-	const fetch = installFetch({ pages });
+	const fetch = mockFetch({ pages });
 	const { tools } = runtime(fetch);
-	resetRequestOperations();
 	const long = await tools.get("fetch_content").execute("call", { url: "https://93.184.216.34/long" });
-	assert.ok(text(long).length <= 30_000);
+	assert.ok(text(long).length > 12_000 && text(long).length <= 30_000);
 	assert.equal(long.details.truncated, true);
 
 	const urls = Array.from({ length: 7 }, (_, index) => `https://93.184.216.34/page-${index}`);
@@ -253,6 +219,7 @@ test("continuation slices progress with long title prefixes and bounded metadata
 	});
 	const { tools } = runtime();
 	let offset = 0;
+	let assembled = "";
 	for (let pageNumber = 0; pageNumber < 100; pageNumber += 1) {
 		const page = await tools.get("get_search_content").execute("call", {
 			responseId,
@@ -262,9 +229,10 @@ test("continuation slices progress with long title prefixes and bounded metadata
 		});
 		assert.ok(text(page).length <= 512);
 		assert.ok(page.details.returnedChars > 0, `page ${pageNumber} returned no source characters`);
+		assembled += text(page).slice(0, page.details.returnedChars);
 		const nextOffset = page.details.nextOffset;
 		if (nextOffset === null) {
-			assert.ok(page.details.returnedChars > 0);
+			assert.equal(assembled, content);
 			return;
 		}
 		assert.ok(nextOffset > offset, `page ${pageNumber} did not advance: ${offset} -> ${nextOffset}`);
@@ -280,9 +248,8 @@ test("web_search caps four queries, keeps output near 16000, and conditionally e
 		highlights: ["stored provider passage"],
 	}));
 	await profile({ exaApiKey: "test-key" });
-	const fetch = installFetch({ searchResults: results });
+	const fetch = mockFetch({ searchResults: results });
 	const { tools } = runtime(fetch);
-	resetRequestOperations();
 	const search = await tools.get("web_search").execute("call", {
 		queries: ["one", "two", "three", "four", "five"],
 		numResults: 10,
@@ -292,9 +259,8 @@ test("web_search caps four queries, keeps output near 16000, and conditionally e
 	assert.ok(search.details.responseId, "omitted provider passages need retrieval");
 	assert.match(text(search), /get_search_content/);
 
-	const compactFetch = installFetch({ searchResults: [{ title: "No snippet", url: "https://example.com/no-snippet" }] });
+	const compactFetch = mockFetch({ searchResults: [{ title: "No snippet", url: "https://example.com/no-snippet" }] });
 	const { tools: compactTools } = runtime(compactFetch);
-	resetRequestOperations();
 	const compact = await compactTools.get("web_search").execute("call", { query: "focused" });
 	assert.equal(compact.details.responseId, undefined);
 	assert.doesNotMatch(text(compact), /get_search_content/);
@@ -303,9 +269,8 @@ test("web_search caps four queries, keeps output near 16000, and conditionally e
 test("get_search_content uses bounded line-aware pages and five case-insensitive literal passages", async () => {
 	const content = Array.from({ length: 700 }, (_, index) => `context ${index} NEEDLE ${"x".repeat(20)}`).join("\n");
 	await profile();
-	const fetch = installFetch({ pages: new Map([["https://93.184.216.34/find", content]]) });
+	const fetch = mockFetch({ pages: new Map([["https://93.184.216.34/find", content]]) });
 	const { tools } = runtime(fetch);
-	resetRequestOperations();
 	const fetched = await tools.get("fetch_content").execute("call", { url: "https://93.184.216.34/find" });
 	const id = fetched.details.responseId;
 	assert.ok(id);
@@ -329,31 +294,53 @@ test("get_search_content uses bounded line-aware pages and five case-insensitive
 
 test("agent_start resets the shared six-operation budget once per run and no background turn is sent", async () => {
 	await profile({ exaApiKey: "test-key" });
-	const fetch = installFetch({ searchResults: [{ title: "one", url: "https://example.com/one" }] });
+	const fetch = mockFetch({ searchResults: [{ title: "one", url: "https://example.com/one" }] });
 	const { tools, events, messages } = runtime(fetch);
-	resetRequestOperations();
 	for (let index = 0; index < 6; index += 1) {
-		await (await import("../ssrf-protection.ts")).fetchRemoteUrl(`https://93.184.216.34/budget-${index}`, {}, {
+		const response = await fetchRemoteUrl(`https://93.184.216.34/budget-${index}`, {}, {
 			lookup: async () => [{ address: "93.184.216.34", family: 4 }],
 			fetch: async () => new Response("ok"),
 		});
+		await response.text();
 	}
 	assert.equal(remainingRequestOperations(), 0);
 	events.get("agent_start")({ type: "agent_start" });
 	assert.equal(remainingRequestOperations(), 6);
-	await tools.get("web_search").execute("call", { query: "one" });
+	const result = await tools.get("web_search").execute("call", { query: "one" });
+	assert.equal(result.details.successfulQueries, 1);
+	assert.equal(remainingRequestOperations(), 5);
 	assert.equal(messages.length, 0);
 });
 
 test("fetched session records remain compact while full content stays retrievable", async () => {
-	const content = "cached content ".repeat(4_000);
+	const content = Array.from({ length: 4_000 }, (_, i) => `cached content ${i}`).join("\n");
 	await profile();
-	const fetch = installFetch({ pages: new Map([["https://93.184.216.34/cache", content]]) });
-	const { tools, entries } = runtime(fetch);
-	resetRequestOperations();
+	const fetch = mockFetch({ pages: new Map([["https://93.184.216.34/cache", content]]) });
+	const { tools, entries, events } = runtime(fetch);
 	const fetched = await tools.get("fetch_content").execute("call", { url: "https://93.184.216.34/cache" });
 	const session = entries.at(-1).data;
 	assert.equal(session.urls, undefined);
 	assert.ok(JSON.stringify(session).length < 5_000);
-	assert.ok(fetched.details.responseId, "truncated content needs a retrieval ID");
+	const offset = Number(text(fetched).match(/offset:(\d+)/)[1]);
+	await events.get("session_shutdown")();
+	await events.get("session_start")({}, {
+		sessionManager: { getBranch: () => [{ type: "custom", customType: "web-search-results", data: session }] },
+	});
+	const page = await tools.get("get_search_content").execute("call", { responseId: fetched.details.responseId, offset });
+	assert.equal(page.details.offset, offset);
+	assert.ok(page.details.returnedChars > 0);
+	assert.equal(page.details.nextOffset, offset + page.details.returnedChars);
+	assert.ok(text(page).includes(content.slice(offset, page.details.nextOffset)));
+});
+
+test("an inline data URI cannot reappear in the batch summary or retrieved heading", async () => {
+	await profile();
+	const url = "https://example.com/heading";
+	const { tools } = runtime(mockFetch({ pages: new Map([[url, "# data:text/plain,SAMPLE\n\nVisible words"]]) }));
+	const batch = await tools.get("fetch_content").execute("call", { urls: [url, "https://example.com/b"] });
+	assert.equal(batch.details.successful, 2);
+	assert.doesNotMatch(text(batch), /SAMPLE/);
+	const page = await tools.get("get_search_content").execute("call", { responseId: batch.details.responseId, urlIndex: 0 });
+	assert.match(text(page), /Visible words/);
+	assert.doesNotMatch(JSON.stringify(page), /SAMPLE/);
 });

@@ -1,86 +1,55 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { profile } from "../test-support/profile.mjs";
 
 const indexUrl = new URL("../index.ts", import.meta.url).href;
+const runtimeUrl = new URL("../web-tools.ts", import.meta.url).href;
 
-test("index exposes exactly the three tools without loading the runtime", () => {
+test("index exposes exactly the three tools without loading the runtime", async () => {
+	await profile();
 	const child = spawnSync(process.execPath, ["--input-type=module"], {
 		input: `
 			import assert from "node:assert/strict";
-			import { existsSync, readFileSync } from "node:fs";
 			import { registerHooks } from "node:module";
-			import { fileURLToPath } from "node:url";
 
 			globalThis.__runtimeLoaded = false;
 			globalThis.__agentStartForwarded = false;
 			globalThis.__renderCalls = [];
 			globalThis.__renderResults = [];
-			const stubs = new Map(Object.entries({
-				"typebox": \`
-					export const Type = {
-						Object: (value) => value,
-						Optional: (value) => value,
-						Array: (value) => ({ type: "array", value }),
-						String: (options = {}) => options,
-						Number: (options = {}) => options,
-						Integer: (options = {}) => options,
-						Boolean: (options = {}) => options,
-						Unsafe: (value) => value,
-					};
-				\`,
-				"@earendil-works/pi-tui": \`
-					export class Text { constructor(value) { this.value = value; } }
-				\`,
-				"./web-tools.ts": \`
-					globalThis.__runtimeLoaded = true;
-					export default function registerRuntime(pi) {
-						pi.on("agent_start", () => { globalThis.__agentStartForwarded = true; });
-						for (const name of ["web_search", "fetch_content", "get_search_content"]) {
-							pi.registerTool({
-								name,
-								async execute() {
-									return {
-										content: [{ type: "text", text: "model-visible content" }],
-										details: { runtime: true, uiDiagnostic: "runtime-diagnostic-" + "x".repeat(1000) },
-									};
-								},
-								renderCall(args, theme, context) {
-									globalThis.__renderCalls.push({ name, args, context });
-									return { value: "runtime-call:" + name };
-								},
-								renderResult(result, options, theme, context) {
-									globalThis.__renderResults.push({ name, options, context });
-									const diagnostic = typeof result?.details?.uiDiagnostic === "string"
-										? result.details.uiDiagnostic.slice(0, 24)
-										: "";
-									return { value: "runtime-result:" + name + ":" + options.expanded + ":" + options.isPartial + ":" + diagnostic };
-								},
-							});
-						}
+			const runtimeSource = \`
+				globalThis.__runtimeLoaded = true;
+				export default function registerRuntime(pi) {
+					pi.on("agent_start", () => { globalThis.__agentStartForwarded = true; });
+					for (const name of ["web_search", "fetch_content", "get_search_content"]) {
+						pi.registerTool({
+							name,
+							async execute() {
+								return {
+									content: [{ type: "text", text: "model-visible content" }],
+									details: { runtime: true, uiDiagnostic: "runtime-diagnostic-marker" },
+								};
+							},
+							renderCall(args, theme, context) {
+								globalThis.__renderCalls.push({ name, args, context });
+								return { value: "runtime-call:" + name };
+							},
+							renderResult(result, options, theme, context) {
+								globalThis.__renderResults.push({ name, options, context });
+								return { value: "runtime-result:" + name + ":" + options.expanded + ":" + options.isPartial + ":" + result.details.uiDiagnostic };
+							},
+						});
 					}
-				\`,
-			}));
+				}
+			\`;
 
 			registerHooks({
-				resolve(specifier, context, nextResolve) {
-					if (stubs.has(specifier)) return { url: "stub:" + specifier, shortCircuit: true };
-					if (specifier.startsWith("./") && specifier.endsWith(".ts")) {
-						const file = new URL(specifier, context.parentURL);
-						if (existsSync(fileURLToPath(file))) return { url: file.href, shortCircuit: true };
-					}
-					return nextResolve(specifier, context);
-				},
 				load(url, context, nextLoad) {
-					if (url.startsWith("stub:")) return { format: "module", source: stubs.get(url.slice(5)), shortCircuit: true };
-					if (url.startsWith("file:") && url.endsWith(".ts")) {
-						return { format: "module-typescript", source: readFileSync(fileURLToPath(url), "utf8"), shortCircuit: true };
-					}
+					if (url === ${JSON.stringify(runtimeUrl)}) return { format: "module", source: runtimeSource, shortCircuit: true };
 					return nextLoad(url, context);
 				},
 			});
 
-			process.env.PI_CODING_AGENT_DIR = process.cwd();
 			const { default: activate } = await import(${JSON.stringify(indexUrl)});
 			const tools = new Map();
 			const events = new Map();
@@ -97,15 +66,15 @@ test("index exposes exactly the three tools without loading the runtime", () => 
 			assert.deepEqual(rawArguments, { queries: '["lazy"]', domainFilter: '["example.com"]' });
 			assert.equal(globalThis.__runtimeLoaded, false);
 			const theme = { fg: (_name, value) => value, bold: (value) => value };
-			const preLoadCall = tools.get("web_search").renderCall({ query: "before load" }, theme);
+			const preLoadCall = tools.get("web_search").renderCall({ query: "before load" + "x".repeat(100) }, theme);
 			const preLoadResult = tools.get("web_search").renderResult(
-				{ content: [{ type: "text", text: "fallback content" }] },
+				{ content: [{ type: "text", text: "fallback content" + "x".repeat(300) }] },
 				{ expanded: true, isPartial: true },
 				theme,
 			);
 			assert.equal(globalThis.__runtimeLoaded, false);
-			assert.match(preLoadCall.value, /before load/);
-			assert.match(preLoadResult.value, /fallback content/);
+			assert.equal(preLoadCall.render(500).join("").trimEnd(), "web_search " + "before load".padEnd(60, "x"));
+			assert.equal(preLoadResult.render(500).join("").trimEnd(), "fallback content".padEnd(240, "x"));
 			assert.deepEqual(globalThis.__renderCalls, []);
 			assert.deepEqual(globalThis.__renderResults, []);
 
@@ -120,8 +89,6 @@ test("index exposes exactly the three tools without loading the runtime", () => 
 			const partial = tools.get("web_search").renderResult(result, { expanded: false, isPartial: true }, theme);
 			assert.match(expanded.value, /^runtime-result:web_search:true:false:runtime-diagnostic-/);
 			assert.match(partial.value, /^runtime-result:web_search:false:true:runtime-diagnostic-/);
-			assert.ok(expanded.value.length < 80, "expanded UI diagnostics stay bounded");
-			assert.doesNotMatch(expanded.value, /x{100}/);
 			assert.deepEqual(globalThis.__renderResults.map((entry) => entry.options), [
 				{ expanded: true, isPartial: false },
 				{ expanded: false, isPartial: true },

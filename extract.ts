@@ -4,16 +4,16 @@ import { getFetchTimeoutMs, getFetchUserAgent, getPreferMarkdown } from "./setti
 import { fetchRemoteUrl, type FetchImplementation, type Lookup } from "./ssrf-protection.ts";
 import { extractRSCContent } from "./rsc-extract.ts";
 import { sanitizeInlineDataUris } from "./data-uri-sanitize.ts";
+import { safeTruncate } from "./text-bounds.ts";
 
 const CONCURRENT_LIMIT = 3;
 const MIN_USEFUL_CONTENT = 500;
-const DEFAULT_EXTRACTION_TIMEOUT_MS = 30_000;
 const MAX_EXTRACTION_TIMEOUT_MS = 120_000;
 
 /** The transport has its own 5 MiB cap. This smaller stage cap also protects
  * parsers and the model-visible result from unusually large documents. */
 export const MAX_EXTRACTION_OUTPUT_CHARS = 1_000_000;
-const TRUNCATION_MARKER = "\n\n[Content truncated; use get_search_content for the remaining content.]";
+const TRUNCATION_MARKER = "\n\n[Content truncated at the extraction limit. Remaining text permanently omitted.]";
 const MAX_TITLE_CHARS = 1024;
 
 const fetchLimit = pLimit(CONCURRENT_LIMIT);
@@ -59,11 +59,7 @@ class CallerAbortError extends Error {
 
 interface ExtractionDeadline {
 	controller: AbortController;
-	startedAt: number;
-	timeoutMs: number;
-	timedOut: boolean;
-	parentSignal?: AbortSignal;
-	promise: Promise<never>;
+	expired: () => boolean;
 	finish: () => void;
 	assert: () => void;
 	run: <T>(work: () => Promise<T>) => Promise<T>;
@@ -81,16 +77,12 @@ function timeoutResult(url: string): ExtractedContent {
 	return { url, title: "", content: "", error: "The operation was aborted." };
 }
 
-function resolveTimeoutMs(options?: Pick<ExtractOptions, "timeoutMs">): number {
+export function resolveExtractionTimeoutMs(options?: Pick<ExtractOptions, "timeoutMs">): number {
 	const configured = options?.timeoutMs ?? getFetchTimeoutMs();
 	if (typeof configured !== "number" || !Number.isFinite(configured) || configured <= 0) {
 		throw new Error("Extraction timeout must be a positive finite number of milliseconds");
 	}
 	return Math.min(MAX_EXTRACTION_TIMEOUT_MS, Math.max(1, Math.ceil(configured)));
-}
-
-export function resolveExtractionTimeoutMs(options?: Pick<ExtractOptions, "timeoutMs">): number {
-	return resolveTimeoutMs(options);
 }
 
 function createDeadline(timeoutMs: number, parentSignal?: AbortSignal): ExtractionDeadline {
@@ -116,31 +108,24 @@ function createDeadline(timeoutMs: number, parentSignal?: AbortSignal): Extracti
 	if (parentSignal?.aborted) abortForCaller();
 	else parentSignal?.addEventListener("abort", abortForCaller, { once: true });
 
+	const expired = () => timedOut || Date.now() - startedAt >= timeoutMs;
 	const assert = () => {
 		if (parentSignal?.aborted) throw new CallerAbortError();
-		if (timedOut || Date.now() - startedAt >= timeoutMs) {
+		if (expired()) {
 			timedOut = true;
 			controller.abort();
 			throw new ExtractionDeadlineError();
 		}
-		if (controller.signal.aborted) throw new ExtractionDeadlineError();
 	};
 	const run = async <T>(work: () => Promise<T>): Promise<T> => {
 		assert();
-		const task = Promise.resolve().then(work);
-		void task.catch(() => undefined);
-		return Promise.race([task, promise]);
+		return Promise.race([Promise.resolve().then(work), promise]);
 	};
 	const finish = () => {
 		clearTimeout(timer);
 		parentSignal?.removeEventListener("abort", abortForCaller);
 	};
-	return { controller, startedAt, timeoutMs, timedOut, parentSignal, promise, finish, assert, run };
-}
-
-function isDeadlineError(err: unknown, deadline: ExtractionDeadline): boolean {
-	return err instanceof ExtractionDeadlineError || deadline.timedOut ||
-		(Date.now() - deadline.startedAt >= deadline.timeoutMs && !deadline.parentSignal?.aborted);
+	return { controller, expired, finish, assert, run };
 }
 
 // Cloudflare interstitials served with HTTP 200. The header is authoritative for
@@ -200,7 +185,6 @@ function isLikelyJSRendered(html: string): boolean {
 }
 
 function notFoundGuidance(
-	url: string,
 	status: number,
 	statusText: string,
 	toolNames?: RegisteredToolNames,
@@ -218,35 +202,18 @@ function notFoundGuidance(
 }
 
 function titleFromText(text: string, url: string): string {
-	const heading = extractHeadingTitle(text);
-	if (heading) return heading;
-	try {
-		return new URL(url).pathname.split("/").pop() || url;
-	} catch {
-		return url;
-	}
+	return extractHeadingTitle(text) || new URL(url).pathname.split("/").pop() || url;
 }
 
-function boundTextByLines(text: string, maxChars = MAX_EXTRACTION_OUTPUT_CHARS): string {
-	if (text.length <= maxChars) return text;
-	const marker = maxChars > TRUNCATION_MARKER.length ? TRUNCATION_MARKER : "[truncated]";
-	const budget = Math.max(0, maxChars - marker.length);
-	const end = text.lastIndexOf("\n", budget);
-	if (end <= 0) return `${text.slice(0, budget).trimEnd()}${marker}`.slice(0, maxChars);
-	return `${text.slice(0, end).trimEnd()}${marker}`.slice(0, maxChars);
-}
-
-/** Keep a bounded result at a complete line where possible. */
+/** Prefer a nearby complete line without discarding most of a long final line. */
 export function boundExtractedText(text: string, maxChars = MAX_EXTRACTION_OUTPUT_CHARS): string {
 	if (!Number.isInteger(maxChars) || maxChars <= 0) throw new Error("Text bound must be a positive integer");
-	return boundTextByLines(text, maxChars);
-}
-
-function sanitizeResult(result: ExtractedContent): ExtractedContent {
-	if (!result.content) return result;
-	const sanitized = sanitizeInlineDataUris(result.content, "content");
-	const content = boundTextByLines(sanitized.text);
-	return content === result.content ? result : { ...result, content };
+	if (text.length <= maxChars) return text;
+	const marker = maxChars > TRUNCATION_MARKER.length ? TRUNCATION_MARKER : "[truncated]".slice(0, maxChars);
+	const budget = maxChars - marker.length;
+	const newline = text.lastIndexOf("\n", budget);
+	const end = budget - newline <= Math.min(1_024, budget / 5) ? newline : budget;
+	return safeTruncate(text, end).trimEnd() + marker;
 }
 
 interface HtmlTools {
@@ -322,16 +289,19 @@ async function cancelResponse(response: Response): Promise<void> {
 
 function extractionResult(
 	url: string,
-	title: string,
+	title: string | undefined,
 	content: string,
 	error: string | null,
 	status?: number,
 	mimeType?: string,
 ): ExtractedContent {
+	// A multiline data URI can itself contain a Markdown heading.
+	const sanitized = sanitizeInlineDataUris(content, "content").text;
+	const pageTitle = title ?? titleFromText(sanitized, url);
 	return {
 		url,
-		title: title.slice(0, MAX_TITLE_CHARS),
-		content,
+		title: safeTruncate(sanitizeInlineDataUris(pageTitle, "title").text, MAX_TITLE_CHARS),
+		content: boundExtractedText(sanitized),
 		error,
 		...(typeof status === "number" ? { status } : {}),
 		...(mimeType ? { mimeType } : {}),
@@ -346,7 +316,7 @@ async function extractViaHttp(
 	const activityId = activityMonitor.logStart({ type: "fetch", url });
 	let deadline: ExtractionDeadline;
 	try {
-		deadline = createDeadline(resolveTimeoutMs(options), signal);
+		deadline = createDeadline(resolveExtractionTimeoutMs(options), signal);
 	} catch (err) {
 		const message = errorMessage(err);
 		activityMonitor.logError(activityId, message);
@@ -379,7 +349,7 @@ async function extractViaHttp(
 			await cancelResponse(response);
 			activityMonitor.logComplete(activityId, response.status);
 			const error = response.status === 404 || response.status === 410
-				? notFoundGuidance(url, response.status, response.statusText, options?.toolNames)
+				? notFoundGuidance(response.status, response.statusText, options?.toolNames)
 				: `HTTP ${response.status}: ${response.statusText}`;
 			return extractionResult(url, "", "", error, response.status, mimeType);
 		}
@@ -404,7 +374,7 @@ async function extractViaHttp(
 		}
 		if (!isHTML) {
 			activityMonitor.logComplete(activityId, response.status);
-			return extractionResult(url, titleFromText(text, url), text, null, response.status, mimeType);
+			return extractionResult(url, undefined, text, null, response.status, mimeType);
 		}
 
 		const tools = await deadline.run(() => getHtmlTools());
@@ -417,29 +387,30 @@ async function extractViaHttp(
 		const article = new tools.Readability(document as Document).parse();
 		deadline.assert();
 
-		let title = article?.title || documentTitle;
-		let content = article?.content ? tools.turndown.turndown(article.content) : "";
+		const title = article?.title || documentTitle;
+		const content = article?.content ? tools.turndown.turndown(article.content) : "";
 		deadline.assert();
+
+		const tryDefuddle = async () => {
+			// Keep Readability on parser failure. Even a failed synchronous parse
+			// can run past the deadline before the timer gets a chance to fire.
+			const result = await deadline.run(() => extractWithDefuddle(text, response.url || url, tools.parseHTML))
+				.catch(() => null);
+			deadline.assert();
+			return result && result.content.length >= MIN_USEFUL_CONTENT ? result : null;
+		};
 
 		if (!article || content.length < MIN_USEFUL_CONTENT) {
 			const rscResult = extractRSCContent(text);
 			deadline.assert();
 			if (rscResult && rscResult.content.length >= MIN_USEFUL_CONTENT) {
 				activityMonitor.logComplete(activityId, response.status);
-				return extractionResult(url, rscResult.title || title, rscResult.content, null, response.status, mimeType);
+				const warning = rscResult.inputTruncated ? "[Page exceeded the extraction input limit. Some content was permanently omitted.]\n\n" : "";
+				return extractionResult(url, rscResult.title || title, warning + rscResult.content, null, response.status, mimeType);
 			}
 
-			let defuddleResult: { title: string; content: string } | null = null;
-			try {
-				defuddleResult = await deadline.run(() => extractWithDefuddle(text, response.url || url, tools.parseHTML));
-				deadline.assert();
-			} catch (err) {
-				// A fallback parser must not discard a usable Readability result or
-				// expose parser internals. Deadline/caller aborts still belong to the
-				// outer operation and are deliberately rethrown.
-				if (signal?.aborted || deadline.controller.signal.aborted) throw err;
-			}
-			if (defuddleResult && defuddleResult.content.length >= MIN_USEFUL_CONTENT) {
+			const defuddleResult = await tryDefuddle();
+			if (defuddleResult) {
 				activityMonitor.logComplete(activityId, response.status);
 				return extractionResult(url, title || defuddleResult.title, defuddleResult.content, null, response.status, mimeType);
 			}
@@ -453,10 +424,11 @@ async function extractViaHttp(
 			return extractionResult(url, documentTitle, "", error, response.status, mimeType);
 		}
 		if (content.length < MIN_USEFUL_CONTENT) {
-			const error = isLikelyJSRendered(text)
+			const jsRendered = isLikelyJSRendered(text);
+			const error = jsRendered
 				? "Page appears to be JavaScript-rendered (content loads dynamically)"
 				: "Extracted content appears incomplete";
-			if (!isLikelyJSRendered(text)) {
+			if (!jsRendered) {
 				// Readability mutated `document`, so measure from a fresh parse. A static
 				// page under the floor is complete once something was extracted.
 				const { document: original } = tools.parseHTML(text);
@@ -479,14 +451,8 @@ async function extractViaHttp(
 		const visibleText = visibleTextLength(tools.parseHTML(text).document as unknown as Document);
 		deadline.assert();
 		if (extractedText < visibleText * 0.5) {
-			let defuddleResult: { title: string; content: string } | null = null;
-			try {
-				defuddleResult = await deadline.run(() => extractWithDefuddle(text, response.url || url, tools.parseHTML));
-				deadline.assert();
-			} catch (err) {
-				if (signal?.aborted || deadline.controller.signal.aborted) throw err;
-			}
-			if (defuddleResult && defuddleResult.content.length >= MIN_USEFUL_CONTENT && markdownTextLength(defuddleResult.content) >= extractedText * 1.5) {
+			const defuddleResult = await tryDefuddle();
+			if (defuddleResult && markdownTextLength(defuddleResult.content) >= extractedText * 1.5) {
 				return extractionResult(url, title || defuddleResult.title, defuddleResult.content, null, response.status, mimeType);
 			}
 		}
@@ -497,7 +463,7 @@ async function extractViaHttp(
 			activityMonitor.logComplete(activityId, 0);
 			return abortedResult(url);
 		}
-		if (isDeadlineError(err, deadline)) {
+		if (err instanceof ExtractionDeadlineError || deadline.expired()) {
 			activityMonitor.logComplete(activityId, 0);
 			return timeoutResult(url);
 		}
@@ -530,9 +496,7 @@ export async function extractContent(
 	} catch {
 		return extractionResult(url, "", "", "Invalid URL");
 	}
-	if (signal?.aborted) return abortedResult(url);
-	const result = await extractViaHttp(url, signal, options);
-	return sanitizeResult(result);
+	return extractViaHttp(url, signal, options);
 }
 
 export async function fetchAllContent(

@@ -29,8 +29,6 @@ const BLOCKED_HOST_SUFFIXES = [
 	"corp",
 	"private",
 	"svc",
-	"cluster.local",
-	"docker.internal",
 	"onion",
 ] as const;
 
@@ -44,14 +42,13 @@ export const DEFAULT_FETCH: FetchImplementation = undiciFetch as unknown as Fetc
 export interface ValidationOptions {
 	lookup?: Lookup;
 	domainPolicy?: DomainPolicy;
+	/** Additional values that must never occur in a transport/provider error. */
 	secrets?: readonly string[];
 }
 
 export interface FetchRemoteOptions extends ValidationOptions {
 	fetch?: FetchImplementation;
 	maxRedirects?: number;
-	/** Additional values that must never occur in a transport/provider error. */
-	secrets?: readonly string[];
 }
 
 interface RequestInitWithDispatcher extends RequestInit {
@@ -69,10 +66,6 @@ function normalizeHostname(hostname: string): string {
 
 function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
-}
-
-function safeError(err: unknown, secrets: readonly string[] = []): Error {
-	return redactError(err, secrets);
 }
 
 function deniedHostname(hostname: string): boolean {
@@ -186,8 +179,7 @@ function isBlockedIPv6(address: string): boolean {
 	const isMappedOrCompatible = groups.slice(0, 5).every((group) => group === 0) &&
 		(groups[5] === 0 || groups[5] === 0xffff);
 	if (isMappedOrCompatible) {
-		const offset = groups[5] === 0xffff ? 6 : 6;
-		const ipv4 = [groups[offset] >> 8, groups[offset] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
+		const ipv4 = [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
 		return isBlockedIPv4(ipv4);
 	}
 	return false;
@@ -258,17 +250,9 @@ function normalizedRedirectLimit(value: number | undefined): number {
 	return Math.min(value, MAX_REDIRECTS);
 }
 
-function sameOrigin(left: URL, right: URL): boolean {
-	return left.origin === right.origin;
-}
-
-function makeHeaders(init: RequestInit, stripCredentials = false): Headers {
+function makeHeaders(init: RequestInit): Headers {
 	const headers = new Headers(init.headers);
 	if (!headers.has("user-agent")) headers.set("user-agent", USER_AGENT);
-	if (stripCredentials) {
-		headers.delete("authorization");
-		headers.delete("x-api-key");
-	}
 	return headers;
 }
 
@@ -303,10 +287,6 @@ class RemoteDeadline {
 
 	get signal(): AbortSignal {
 		return this.controller.signal;
-	}
-
-	get reason(): Error {
-		return this.failure ?? new Error("Request aborted");
 	}
 
 	onAbort(handler: (reason: Error) => void): () => void {
@@ -353,7 +333,7 @@ async function callWithTimeout<T>(
 	try {
 		return await deadline.run(operation);
 	} catch (err) {
-		throw safeError(err, secrets);
+		throw redactError(err, secrets);
 	}
 }
 
@@ -378,24 +358,32 @@ function maybeDecodeGzip(
 	if (!shouldDecode) return body;
 	const sourceReader = body.getReader();
 	let outputReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-	let firstChunk: Uint8Array | null = null;
 	let initialized = false;
+	async function readNonemptyChunk() {
+		for (;;) {
+			const chunk = await sourceReader.read();
+			if (chunk.done || chunk.value.byteLength) return chunk.value;
+		}
+	}
 
 	return new ReadableStream<Uint8Array>({
 		async pull(controller) {
 			try {
 				if (!initialized) {
 					initialized = true;
-					const first = await sourceReader.read();
-					if (first.done) {
+					const first = await readNonemptyChunk();
+					if (!first) {
 						controller.close();
 						return;
 					}
-					firstChunk = first.value;
-					const isGzip = firstChunk.byteLength >= 2 && firstChunk[0] === 0x1f && firstChunk[1] === 0x8b;
-					if (isGzip) {
+					// Undici may already have decoded the body. Peek only as far as the two magic bytes.
+					const second = first[0] === 0x1f && first.length === 1 ? await readNonemptyChunk() : undefined;
+					if (first[0] === 0x1f && (first[1] ?? second?.[0]) === 0x8b) {
 						const compressed = new ReadableStream<Uint8Array>({
-							start: (inner) => inner.enqueue(firstChunk!),
+							start(inner) {
+								inner.enqueue(first);
+								if (second) inner.enqueue(second);
+							},
 							async pull(inner) {
 								const next = await sourceReader.read();
 								if (next.done) inner.close();
@@ -407,18 +395,12 @@ function maybeDecodeGzip(
 							new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>,
 						).getReader();
 					} else {
-						controller.enqueue(firstChunk);
-						firstChunk = null;
+						controller.enqueue(first);
+						if (second) controller.enqueue(second);
 						return;
 					}
 				}
-				if (!outputReader) {
-					const next = await sourceReader.read();
-					if (next.done) controller.close();
-					else controller.enqueue(next.value);
-					return;
-				}
-				const result = await outputReader.read();
+				const result = await (outputReader ?? sourceReader).read();
 				if (result.done) controller.close();
 				else controller.enqueue(result.value);
 			} catch (err) {
@@ -470,7 +452,7 @@ function cappedBody(
 				const chunk = result.value;
 				size += chunk.byteLength;
 				if (size > MAX_RESPONSE_BYTES) {
-					void reader.cancel();
+					void reader.cancel().catch(() => undefined);
 					close();
 					controller.error(new Error("Response too large (5 MiB limit)"));
 					return;
@@ -479,7 +461,7 @@ function cappedBody(
 			} catch (err) {
 				close();
 				try {
-					controller.error(safeError(err, secrets));
+					controller.error(redactError(err, secrets));
 				} catch {
 				}
 			}
@@ -488,7 +470,7 @@ function cappedBody(
 			try {
 				await deadline.run(() => reader.cancel(reason));
 			} catch (err) {
-				throw safeError(err, secrets);
+				throw redactError(err, secrets);
 			} finally {
 				close();
 			}
@@ -496,7 +478,7 @@ function cappedBody(
 	});
 	removeAbortHandler = deadline.onAbort((reason) => {
 		aborted = true;
-		void reader.cancel(reason);
+		void reader.cancel(reason).catch(() => undefined);
 		try {
 			streamController?.error(reason);
 		} catch {
@@ -556,7 +538,7 @@ function createPinnedDispatcher(lookup: Lookup, secrets: readonly string[]): Pin
 					servername: options.servername ?? hostname,
 				}, callback);
 			})
-			.catch((err) => callback(safeError(err, secrets), null));
+			.catch((err) => callback(redactError(err, secrets), null));
 	};
 	const dispatcher = new Agent({
 		connect: connect as never,
@@ -666,7 +648,7 @@ export async function fetchRemoteUrl(
 			} catch {
 				throw new Error("Redirect location is invalid");
 			}
-			const crossOrigin = !sameOrigin(current, next);
+			const crossOrigin = current.origin !== next.origin;
 			current = await callWithTimeout(
 				deadline,
 				() => validateRemoteUrl(next, { lookup, domainPolicy: policy, secrets }),
@@ -689,7 +671,7 @@ export async function fetchRemoteUrl(
 		throw new Error(`Too many redirects fetching ${redactText(current.toString(), secrets)}`);
 	} catch (err) {
 		deadline.finish();
-		throw safeError(err, secrets);
+		throw redactError(err, secrets);
 	}
 }
 

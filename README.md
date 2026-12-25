@@ -26,6 +26,16 @@ The variable is mandatory. There is no fallback to `~/.pi`, `XDG_CONFIG_HOME`, o
 
 The package declares `typebox` as a host-provided peer (`*`) so the compatible host loader can alias it to the host's own runtime module. The exact `typebox@1.3.27` entry is development-only for reproducible typechecking; it is not bundled or installed as a private runtime copy. The direct `undici` dependency requires `8.12.2` or newer.
 
+LinkeDOM's `htmlparser2@10.1.0` dependency requests [an affected version of `domutils`](https://github.com/advisories/GHSA-42h4-gpjh-8xhf). [npm applies overrides only in the root project](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#overrides). For an npm-managed host, merge the following into the host's root `package.json` before installing. Verify the resolved version with `npm ls domutils` and run `npm audit --omit=dev`.
+
+```json
+{
+  "overrides": {
+    "htmlparser2@10.1.0": { "domutils": "4.1.2" }
+  }
+}
+```
+
 ## Tools
 
 ### `web_search`
@@ -36,9 +46,13 @@ Searches Exa and returns bounded source titles and URLs. Provider snippets are s
 
 Fetches up to six `http://` or `https://` URLs and extracts readable Markdown locally. It supports only the `url` and `urls` parameters. Git repositories, PDFs, images, audio/video, local files, browser cookies, and hosted extraction services are not special-cased or included.
 
+If React Server Component data exceeds the parser's input limits, the extracted text starts with a warning. Paging cannot recover omitted chunks.
+
 ### `get_search_content`
 
 Retrieves stored search or fetch material using a `responseId` and a query/URL selector. For a stored fetch with one URL, `url` and `urlIndex` may be omitted; multiple stored URLs still require an explicit selector. Likewise, a stored search with exactly one query may omit `query` and `queryIndex`; multi-query searches still require one. It supports bounded, line-aware continuation with `offset` and `limit`, or one case-insensitive literal `findText` match. A response ID is exposed only when stored material was omitted or truncated from the preceding tool result.
+
+Use the suggested `offset` for the next page. Offsets count UTF-16 code units, and a position inside a surrogate pair is invalid. Pagination can recover only the text retained at extraction. A hard extraction limit of 1,000,000 code units applies before pagination.
 
 ## Isolated settings and cache
 
@@ -86,6 +100,8 @@ No other configuration keys, custom provider endpoints, credential commands, or 
 ## Provider and network behavior
 
 With a key, `web_search` sends bounded search requests to Exa's fixed `https://api.exa.ai/search` endpoint. Without a key, it sends JSON-RPC search requests to `https://mcp.exa.ai/mcp` without credentials. Keyless MCP still requires outbound network access; it is not an offline mode. The implementation does not use Exa `/answer`, other providers, automatic content retrieval, or local usage accounting.
+
+If the keyless MCP endpoint reports an incompatible advanced search, the extension retries the basic search with the original query and result count. The basic search omits domain and recency filters.
 
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` are not interpreted. There is no proxy or environment-proxy support. Requests use direct transport through the package's guarded HTTP path.
 

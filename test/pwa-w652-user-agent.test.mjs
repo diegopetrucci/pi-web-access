@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { after, before, beforeEach, test } from "node:test";
+import "../test-support/offline-dns.mjs";
+import { profile, setSettings } from "../test-support/profile.mjs";
+import { beforeEach, test } from "node:test";
 
 import { extractContent } from "../extract.ts";
 import { searchWithExa } from "../exa.ts";
@@ -11,21 +10,10 @@ import { resetRequestOperations } from "../request-budget.ts";
 const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
 const DEFAULT = "pi-web-access-tlh";
 
-const original = process.env.PI_CODING_AGENT_DIR;
-let agentDir;
-before(async () => {
-	agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-w652-"));
-	process.env.PI_CODING_AGENT_DIR = agentDir;
-	await mkdir(join(agentDir, "extensions", "pi-web-access"), { recursive: true });
+beforeEach(async () => {
+	await profile();
+	resetRequestOperations();
 });
-after(async () => {
-	if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = original;
-	await rm(agentDir, { recursive: true, force: true });
-});
-beforeEach(() => resetRequestOperations());
-
-const setSettings = (value) => writeFile(join(agentDir, "extensions", "pi-web-access", "settings.json"), JSON.stringify(value));
 
 async function run(settings, { redirect = false } = {}) {
 	await setSettings(settings);
@@ -56,7 +44,7 @@ test("configured value is trimmed, sent, and kept across redirects", async () =>
 });
 
 test("invalid values fail the fetch without a request", async () => {
-	for (const bad of [null, 5, true, {}, "", "   ", "a\r\nb", "a\nb", "a\tb", "a".repeat(513), "caf\u00e9", "a\u007fb"]) {
+	for (const bad of [null, 5, true, {}, "", "   ", "a\r\nb", "a\nb", "a\tb", "\tagent", "agent\n", "a".repeat(513), "caf\u00e9", "a\u007fb"]) {
 		const { agents, result } = await run({ fetchContent: { userAgent: bad } });
 		assert.deepEqual(agents, [], JSON.stringify(bad));
 		assert.match(result.error, /fetchContent\.userAgent must be 1-512 printable ASCII characters/);
