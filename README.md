@@ -124,7 +124,7 @@ Unset `PI_CODING_AGENT_DIR` or remove the extension through the host runtime if 
 
 ## Release handoff
 
-The release tag for `@diegopetrucci/pi-web-access@0.29.7` is `tlh-v0.29.7`.
+The [release workflow](https://github.com/diegopetrucci/pi-web-access/actions/runs/51862276880) published [`@diegopetrucci/pi-web-access@0.29.7`](https://www.npmjs.com/package/@diegopetrucci/pi-web-access/v/0.29.7) from the signed [`tlh-v0.29.7`](https://github.com/diegopetrucci/pi-web-access/tree/tlh-v0.29.7) tag with npm provenance.
 
 The [TLH extension manifest](https://github.com/diegopetrucci/the-last-harness/blob/main/config/default-extensions.json) selects the version bundled with TLH.
 
