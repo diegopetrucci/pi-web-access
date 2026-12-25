@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { isIP } from "node:net";
+import { safeTruncate } from "./text-bounds.ts";
 
 export const SETTINGS_RELATIVE_PATH = ["extensions", "pi-web-access", "settings.json"] as const;
 export const CACHE_RELATIVE_PATH = ["cache", "pi-web-access"] as const;
@@ -137,7 +137,6 @@ function normalizeDomainEntry(value: unknown): string {
 	if (!hostname || hostname.length > 253 || /[\s\\/:?#@*]/.test(hostname)) {
 		throw settingsError("domain policy contains an invalid hostname");
 	}
-	if (isIP(hostname)) return hostname;
 	if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)) {
 		throw settingsError("domain policy contains an invalid hostname");
 	}
@@ -203,8 +202,8 @@ export function getPreferMarkdown(settings: WebSettings = readSettings()): boole
 export function getFetchUserAgent(settings: WebSettings = readSettings()): string | undefined {
 	const userAgent = getFetchContentSettings(settings)?.userAgent;
 	if (userAgent === undefined) return undefined;
-	const value = typeof userAgent === "string" ? userAgent.trim() : "";
-	if (value.length < 1 || value.length > 512 || !/^[\x20-\x7e]+$/.test(value)) {
+	const value = typeof userAgent === "string" && /^[\x20-\x7e]+$/.test(userAgent) ? userAgent.trim() : "";
+	if (value.length < 1 || value.length > 512) {
 		throw settingsError("fetchContent.userAgent must be 1-512 printable ASCII characters");
 	}
 	return value;
@@ -236,5 +235,5 @@ export function redactText(value: string, secrets: readonly string[] = []): stri
 export function redactError(err: unknown, secrets: readonly string[] = []): Error {
 	const message = err instanceof Error ? err.message : String(err);
 	const concise = redactText(message.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim(), secrets);
-	return new Error(concise.slice(0, 600) || "Request failed");
+	return new Error(safeTruncate(concise, 600) || "Request failed");
 }

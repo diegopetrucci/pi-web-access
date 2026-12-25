@@ -4,7 +4,9 @@ import { dirname, join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExtractedContent } from "./extract.ts";
 import type { SearchResult } from "./exa.ts";
+import { sanitizeInlineDataUris } from "./data-uri-sanitize.ts";
 import { getCacheDir } from "./settings.ts";
+import { safeTruncate } from "./text-bounds.ts";
 
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const FETCH_CACHE_VERSION = 1;
@@ -107,7 +109,12 @@ function truncateMetadataText(value: string | undefined): string {
 	if (!value) return "";
 	if (value.length <= MAX_METADATA_TEXT) return value;
 	const suffix = "...";
-	return `${value.slice(0, MAX_METADATA_TEXT - suffix.length)}${suffix}`;
+	return `${safeTruncate(value, MAX_METADATA_TEXT - suffix.length)}${suffix}`;
+}
+
+function restoredFetchTitle(title: string): string {
+	// Older sessions and cache files predate title sanitization during extraction.
+	return truncateMetadataText(sanitizeInlineDataUris(title, "title").text);
 }
 
 function metadataForUrls(urls: ExtractedContent[]): StoredFetchUrlMetadata[] {
@@ -121,17 +128,15 @@ function metadataForUrls(urls: ExtractedContent[]): StoredFetchUrlMetadata[] {
 	}));
 }
 
-function isFetchCacheRef(value: unknown): value is FetchCacheRef {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-	const ref = value as Record<string, unknown>;
+function isFetchCacheRef(ref: unknown): ref is FetchCacheRef {
+	if (!isRecord(ref)) return false;
 	return ref.version === FETCH_CACHE_VERSION &&
 		typeof ref.key === "string" && CACHE_KEY_PATTERN.test(ref.key) &&
 		typeof ref.storedAt === "number" && Number.isFinite(ref.storedAt);
 }
 
-function isStoredFetchUrlMetadata(value: unknown): value is StoredFetchUrlMetadata {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-	const meta = value as Record<string, unknown>;
+function isStoredFetchUrlMetadata(meta: unknown): meta is StoredFetchUrlMetadata {
+	if (!isRecord(meta)) return false;
 	return typeof meta.url === "string" && meta.url.length <= MAX_METADATA_TEXT &&
 		typeof meta.title === "string" && meta.title.length <= MAX_METADATA_TEXT &&
 		(meta.error === null || (typeof meta.error === "string" && meta.error.length <= MAX_METADATA_TEXT)) &&
@@ -140,53 +145,43 @@ function isStoredFetchUrlMetadata(value: unknown): value is StoredFetchUrlMetada
 		(meta.status === undefined || (typeof meta.status === "number" && Number.isFinite(meta.status)));
 }
 
-function isInlineFetchedUrl(value: unknown, maxBytes = DEFAULT_CACHE_LIMITS.maxBytes): value is ExtractedContent {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-	const url = value as Record<string, unknown>;
+function isInlineFetchedUrl(url: unknown): url is ExtractedContent {
+	if (!isRecord(url)) return false;
 	if (typeof url.url !== "string" || url.url.length > MAX_METADATA_TEXT ||
 		typeof url.title !== "string" || url.title.length > MAX_METADATA_TEXT ||
-		typeof url.content !== "string" || Buffer.byteLength(url.content, "utf8") > maxBytes ||
+		typeof url.content !== "string" ||
 		(url.error !== null && typeof url.error !== "string")) return false;
 	if (url.error !== null && url.error.length > MAX_METADATA_TEXT) return false;
 	return (url.mimeType === undefined || (typeof url.mimeType === "string" && url.mimeType.length <= MAX_METADATA_TEXT)) &&
 		(url.status === undefined || (typeof url.status === "number" && Number.isFinite(url.status)));
 }
 
-function isInlineFetchData(
-	data: StoredSearchData,
-	maxBytes = DEFAULT_CACHE_LIMITS.maxBytes,
-): data is StoredSearchData & { urls: ExtractedContent[] } {
+function isInlineFetchData(data: StoredSearchData): data is StoredSearchData & { urls: ExtractedContent[] } {
 	if (data.type !== "fetch" || !Array.isArray(data.urls) || data.urls.length > MAX_SESSION_ITEMS) return false;
 	let totalBytes = 0;
 	for (let index = 0; index < data.urls.length; index++) {
 		const url = data.urls[index];
-		if (!isInlineFetchedUrl(url, maxBytes)) return false;
+		if (!isInlineFetchedUrl(url)) return false;
 		totalBytes += Buffer.byteLength(url.content, "utf8");
-		if (totalBytes > maxBytes) return false;
+		if (totalBytes > DEFAULT_CACHE_LIMITS.maxBytes) return false;
 	}
 	return true;
-}
-
-function isBoundedLegacyFetchData(data: StoredSearchData): data is StoredSearchData & { urls: ExtractedContent[] } {
-	return isInlineFetchData(data, MAX_LEGACY_INLINE_BYTES);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function normalizeFetchCacheRef(value: unknown): FetchCacheRef | null {
-	if (!isFetchCacheRef(value)) return null;
-	const ref = value as FetchCacheRef;
+function normalizeFetchCacheRef(ref: unknown): FetchCacheRef | null {
+	if (!isFetchCacheRef(ref)) return null;
 	return { version: FETCH_CACHE_VERSION, key: ref.key, storedAt: ref.storedAt };
 }
 
-function normalizeFetchUrlMetadata(value: unknown): StoredFetchUrlMetadata | null {
-	if (!isStoredFetchUrlMetadata(value)) return null;
-	const metadata = value as StoredFetchUrlMetadata;
+function normalizeFetchUrlMetadata(metadata: unknown): StoredFetchUrlMetadata | null {
+	if (!isStoredFetchUrlMetadata(metadata)) return null;
 	return {
 		url: metadata.url,
-		title: metadata.title,
+		title: restoredFetchTitle(metadata.title),
 		error: metadata.error,
 		contentLength: metadata.contentLength,
 		...(typeof metadata.mimeType === "string" ? { mimeType: metadata.mimeType } : {}),
@@ -194,12 +189,11 @@ function normalizeFetchUrlMetadata(value: unknown): StoredFetchUrlMetadata | nul
 	};
 }
 
-function normalizeInlineFetchedUrl(value: unknown, maxBytes: number): ExtractedContent | null {
-	if (!isInlineFetchedUrl(value, maxBytes)) return null;
-	const url = value as ExtractedContent;
+function normalizeInlineFetchedUrl(url: unknown): ExtractedContent | null {
+	if (!isInlineFetchedUrl(url)) return null;
 	return {
 		url: url.url,
-		title: url.title,
+		title: restoredFetchTitle(url.title),
 		content: url.content,
 		error: url.error,
 		...(typeof url.mimeType === "string" ? { mimeType: url.mimeType } : {}),
@@ -264,7 +258,7 @@ function normalizeFetchRecord(
 		const urls: ExtractedContent[] = [];
 		let totalBytes = 0;
 		for (let index = 0; index < data.urls.length; index++) {
-			const url = normalizeInlineFetchedUrl(data.urls[index], maxBytes);
+			const url = normalizeInlineFetchedUrl(data.urls[index]);
 			if (!url) return null;
 			totalBytes += Buffer.byteLength(url.content, "utf8");
 			if (totalBytes > maxBytes) return null;
@@ -336,32 +330,22 @@ function normalizedPayloadLowerBound(value: Record<string, unknown>): number {
 			}
 		}
 	} else if (value.type === "fetch") {
-		if (Array.isArray(value.urls)) {
-			if (value.urls.length > MAX_SESSION_ITEMS) return 0;
-			for (let index = 0; index < value.urls.length; index++) {
-				const url = value.urls[index];
-				if (!isRecord(url)) continue;
-				add(url.url);
-				add(url.title);
-				add(url.content);
-				add(url.error);
-				add(url.mimeType);
-			}
-		} else if (Array.isArray(value.urlMetadata)) {
-			if (value.urlMetadata.length > MAX_SESSION_ITEMS) return 0;
-			for (let index = 0; index < value.urlMetadata.length; index++) {
-				const metadata = value.urlMetadata[index];
-				if (!isRecord(metadata)) continue;
-				add(metadata.url);
-				add(metadata.title);
-				add(metadata.error);
-				add(metadata.mimeType);
-			}
+		const inline = value.urls !== undefined;
+		const urls = inline ? value.urls : value.urlMetadata;
+		if (!Array.isArray(urls) || urls.length > MAX_SESSION_ITEMS) return 0;
+		for (let index = 0; index < urls.length; index++) {
+			const url = urls[index];
+			if (!isRecord(url)) continue;
+			// Restored titles may shrink when inline data is omitted.
+			add(url.url);
+			if (inline) add(url.content);
+			add(url.error);
+			add(url.mimeType);
 		}
-		if (isRecord(value.fetchCache)) {
-			add(value.fetchCache.key);
+		if (!inline) {
+			if (isRecord(value.fetchCache)) add(value.fetchCache.key);
+			add(value.fetchCacheError);
 		}
-		add(value.fetchCacheError);
 	}
 	return total;
 }
@@ -380,14 +364,6 @@ function cacheLimits(limits?: Partial<FetchCacheLimits>): FetchCacheLimits {
 		throw new Error("Fetched content cache limits must be finite positive integers");
 	}
 	return resolved;
-}
-
-function enforceDirectoryMode(fd: number): void {
-	try {
-		fchmodSync(fd, 0o700);
-	} catch (err) {
-		if (process.platform !== "win32") throw err;
-	}
 }
 
 function enforceFileMode(fd: number): void {
@@ -439,7 +415,7 @@ function safeFetchCacheDir(create: boolean): string | null {
 		if (!opened.isDirectory() || opened.dev !== before.dev || opened.ino !== before.ino) {
 			throw new Error("Fetched content cache directory changed while opening");
 		}
-		enforceDirectoryMode(fd);
+		fchmodSync(fd, 0o700);
 		closeSync(fd);
 		fd = null;
 		const after = lstatSync(dir);
@@ -601,10 +577,6 @@ function writeFetchCache(data: StoredSearchData & { urls: ExtractedContent[] }):
 	return { version: FETCH_CACHE_VERSION, key, storedAt: Date.now() };
 }
 
-function cacheWriteError(_err: unknown): string {
-	return CACHE_WRITE_FAILURE;
-}
-
 function createFetchSessionData(data: StoredSearchData & { urls: ExtractedContent[] }, ref: FetchCacheRef | null, cacheError?: string): StoredSearchData {
 	return {
 		id: data.id,
@@ -721,8 +693,8 @@ export function storeFetchedContentResult(id: string, data: StoredSearchData & {
 	let cacheError: string | undefined;
 	try {
 		ref = writeFetchCache(data);
-	} catch (err) {
-		cacheError = cacheWriteError(err);
+	} catch {
+		cacheError = CACHE_WRITE_FAILURE;
 	}
 	const sessionData = createFetchSessionData(data, ref, cacheError);
 	// Content written to the disk cache is read back from there, so memory stays within the cache's limits.
@@ -765,23 +737,6 @@ export function clearResults(): void {
 	storedResults.clear();
 }
 
-function isValidStoredData(data: unknown): data is StoredSearchData {
-	if (!data || typeof data !== "object") return false;
-	const d = data as Record<string, unknown>;
-	if (typeof d.id !== "string" || !d.id || d.id.length > 256) return false;
-	if (d.type !== "search" && d.type !== "fetch") return false;
-	if (typeof d.timestamp !== "number" || !Number.isFinite(d.timestamp)) return false;
-	if (d.type === "search" && (!Array.isArray(d.queries) || d.queries.length > MAX_SESSION_ITEMS)) return false;
-	if (d.type === "fetch") {
-		if (Array.isArray(d.urls)) return isBoundedLegacyFetchData({ ...d, type: "fetch" } as StoredSearchData);
-		if (!Array.isArray(d.urlMetadata) || d.urlMetadata.length > MAX_SESSION_ITEMS || !d.urlMetadata.every(isStoredFetchUrlMetadata)) return false;
-		return d.fetchCache === undefined
-			? d.fetchCacheError === undefined || (typeof d.fetchCacheError === "string" && d.fetchCacheError.length <= MAX_METADATA_TEXT)
-			: isFetchCacheRef(d.fetchCache);
-	}
-	return true;
-}
-
 export function restoreFromSession(ctx: ExtensionContext): void {
 	storedResults.clear();
 	const now = Date.now();
@@ -792,12 +747,12 @@ export function restoreFromSession(ctx: ExtensionContext): void {
 
 	const start = Math.max(0, branch.length - MAX_SESSION_RESTORE_WINDOW);
 	const seenIds = new Set<string>();
-	const accepted: Array<{ index: number; data: StoredSearchData }> = [];
+	const accepted: StoredSearchData[] = [];
 	let totalBytes = 0;
 
 	// Session branches are chronological. Walk only a bounded newest window so
 	// an attacker cannot make restore traverse an unbounded history. Collect in
-	// reverse order for newest-wins deduplication, then restore map order below.
+	// reverse order so the newest valid record that fits wins for each ID.
 	for (let index = branch.length - 1; index >= start; index--) {
 		if (accepted.length >= MAX_SESSION_ITEMS) break;
 		const entry = branch[index];
@@ -809,18 +764,17 @@ export function restoreFromSession(ctx: ExtensionContext): void {
 
 		const data = normalizeRestoredData(entry.data);
 		if (!data || now - data.timestamp >= CACHE_TTL_MS) continue;
-		seenIds.add(data.id);
 		const bytes = normalizedPayloadBytes(data);
 		if (bytes > MAX_SESSION_PAYLOAD_BYTES - totalBytes) continue;
 
-		accepted.push({ index, data });
+		seenIds.add(data.id);
+		accepted.push(data);
 		totalBytes += bytes;
 	}
 
-	accepted.sort((a, b) => a.index - b.index);
-	for (const item of accepted) {
+	for (const data of accepted.reverse()) {
 		// Store only the normalized projection. Legacy inline records remain in
 		// memory only; new writes still publish compact cache references.
-		storedResults.set(item.data.id, item.data);
+		storedResults.set(data.id, data);
 	}
 }

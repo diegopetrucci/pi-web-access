@@ -40,6 +40,8 @@ Fetches up to six `http://` or `https://` URLs and extracts readable Markdown lo
 
 Retrieves stored search or fetch material using a `responseId` and a query/URL selector. For a stored fetch with one URL, `url` and `urlIndex` may be omitted; multiple stored URLs still require an explicit selector. Likewise, a stored search with exactly one query may omit `query` and `queryIndex`; multi-query searches still require one. It supports bounded, line-aware continuation with `offset` and `limit`, or one case-insensitive literal `findText` match. A response ID is exposed only when stored material was omitted or truncated from the preceding tool result.
 
+Use the suggested `offset` for the next page. Offsets count UTF-16 code units, and a position inside a surrogate pair is invalid. Pagination can recover only the text retained at extraction. A hard extraction limit of 1,000,000 code units applies before pagination.
+
 ## Isolated settings and cache
 
 The only supported settings file is:
@@ -86,6 +88,8 @@ No other configuration keys, custom provider endpoints, credential commands, or 
 ## Provider and network behavior
 
 With a key, `web_search` sends bounded search requests to Exa's fixed `https://api.exa.ai/search` endpoint. Without a key, it sends JSON-RPC search requests to `https://mcp.exa.ai/mcp` without credentials. Keyless MCP still requires outbound network access; it is not an offline mode. The implementation does not use Exa `/answer`, other providers, automatic content retrieval, or local usage accounting.
+
+If the keyless MCP endpoint reports an incompatible advanced search, the extension retries the basic search with the original query and result count. The basic search omits domain and recency filters.
 
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` are not interpreted. There is no proxy or environment-proxy support. Requests use direct transport through the package's guarded HTTP path.
 

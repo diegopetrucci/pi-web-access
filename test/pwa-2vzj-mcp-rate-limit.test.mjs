@@ -1,112 +1,102 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { getEventListeners } from "node:events";
+import { beforeEach, test } from "node:test";
+import "../test-support/offline-dns.mjs";
+import { profile } from "../test-support/profile.mjs";
+import { callExaMcp } from "../exa.ts";
+import { consumeRequestOperation, remainingRequestOperations, resetRequestOperations } from "../request-budget.ts";
 
-const exaUrl = new URL("../exa.ts", import.meta.url).href;
-const budgetUrl = new URL("../request-budget.ts", import.meta.url).href;
 const RATE = "Exa MCP rate limit reached (429). Retry later or configure exaApiKey.";
 
-function run(body) {
-	const env = { ...process.env };
-	delete env.PI_CODING_AGENT_DIR;
-	delete env.EXA_API_KEY;
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
-		input: `
-			const { mkdtemp } = await import("node:fs/promises");
-			const { tmpdir } = await import("node:os");
-			const { join } = await import("node:path");
-			process.env.PI_CODING_AGENT_DIR = await mkdtemp(join(tmpdir(), "pwa-2vzj-"));
-			const { callExaMcp } = await import(${JSON.stringify(exaUrl)});
-			const { resetRequestOperations, remainingRequestOperations } = await import(${JSON.stringify(budgetUrl)});
-			resetRequestOperations();
-			const ok = () => new Response(JSON.stringify({ result: { content: [{ type: "text", text: "hello" }] } }), { status: 200 });
-			const limited = (retryAfter) => new Response("secret-body", { status: 429, headers: retryAfter === undefined ? {} : { "retry-after": retryAfter } });
-			const attempt = async (fn) => { try { return { value: await fn() }; } catch (e) { return { error: e.message }; } };
-			${body}
-		`,
-		encoding: "utf8",
-		env,
-	});
-	assert.equal(child.status, 0, child.stderr);
-	return JSON.parse(child.stdout.trim());
+beforeEach(async (t) => {
+	await profile();
+	resetRequestOperations();
+	const key = process.env.EXA_API_KEY;
+	delete process.env.EXA_API_KEY;
+	if (key !== undefined) t.after(() => { process.env.EXA_API_KEY = key; });
+});
+
+function limited(retryAfter) {
+	return new Response("secret-body", { status: 429, headers: retryAfter === undefined ? {} : { "retry-after": retryAfter } });
 }
 
-test("429 with short Retry-After retries and succeeds, consuming one operation per send", () => {
-	const r = run(`
-		let calls = 0; const waits = [];
-		const fetch = async () => (++calls === 1 ? limited("1") : ok());
+for (const [type, retryAfter, expected] of [
+	["delta-seconds", "1", 1000],
+	["HTTP-date", "Fri, 25 Dec 2026 12:00:03 GMT", 3000],
+]) {
+	test(`429 with ${type} Retry-After waits, then succeeds on the second send`, async (t) => {
+		t.mock.method(Date, "now", () => Date.UTC(2026, 11, 25, 12));
+		const waits = [];
+		let calls = 0;
+		const fetch = async () => ++calls === 1 ? limited(retryAfter)
+			: Response.json({ result: { content: [{ type: "text", text: "hello" }] } });
 		const value = await callExaMcp("t", {}, undefined, fetch, async (ms) => { waits.push(ms); });
-		console.log(JSON.stringify({ value, calls, waits, remaining: remainingRequestOperations() }));
-	`);
-	assert.equal(r.value, "hello");
-	assert.equal(r.calls, 2);
-	assert.equal(r.waits.length, 1);
-	assert.ok(r.waits[0] >= 1000 && r.waits[0] < 1250);
-	assert.equal(r.remaining, 4);
+		assert.equal(value, "hello");
+		assert.equal(calls, 2);
+		assert.equal(waits.length, 1);
+		assert.ok(waits[0] >= expected && waits[0] < expected + 250);
+		assert.equal(remainingRequestOperations(), 4);
+	});
+}
+
+test("three 429s fail after exactly two retries without echoing the body", async (t) => {
+	const fetch = t.mock.fn(async () => limited("1"));
+	const sleep = t.mock.fn(async () => {});
+	await assert.rejects(callExaMcp("t", {}, undefined, fetch, sleep), { message: RATE });
+	assert.equal(fetch.mock.callCount(), 3);
+	assert.equal(sleep.mock.callCount(), 2);
 });
 
-test("HTTP-date Retry-After is honored", () => {
-	const r = run(`
-		let calls = 0;
-		const fetch = async () => (++calls === 1 ? limited(new Date(Date.now() + 3000).toUTCString()) : ok());
-		const value = await callExaMcp("t", {}, undefined, fetch, async () => {});
-		console.log(JSON.stringify({ value, calls }));
-	`);
-	assert.deepEqual(r, { value: "hello", calls: 2 });
+test("missing, unparseable, or >5s Retry-After fails after one request", async (t) => {
+	const sleep = t.mock.fn(async () => {});
+	for (const header of [undefined, "soon", "6", "-1", "foo 1", "1.5"]) {
+		const fetch = t.mock.fn(async () => limited(header));
+		await assert.rejects(callExaMcp("t", {}, undefined, fetch, sleep), { message: RATE });
+		assert.equal(fetch.mock.callCount(), 1);
+	}
+	assert.equal(remainingRequestOperations(), 0);
+	assert.equal(sleep.mock.callCount(), 0);
 });
 
-test("three 429s fail after exactly two retries without echoing the body", () => {
-	const r = run(`
-		let calls = 0;
-		const fetch = async () => (calls++, limited("1"));
-		const out = await attempt(() => callExaMcp("t", {}, undefined, fetch, async () => {}));
-		console.log(JSON.stringify({ ...out, calls }));
-	`);
-	assert.equal(r.error, RATE);
-	assert.equal(r.calls, 3);
+test("_meta rate-limit flag on HTTP 200 yields the rate-limit error", async () => {
+	const fetch = async () => Response.json({
+		result: { _meta: { "ai.exa/rateLimited": true }, content: [{ type: "text", text: "Title: x\nURL: https://a.example" }] },
+	});
+	await assert.rejects(callExaMcp("t", {}, undefined, fetch), { message: RATE });
 });
 
-test("missing, unparseable, or >5s Retry-After fails after one request", () => {
-	const r = run(`
-		const results = [];
-		for (const header of [undefined, "soon", "6", "-1", "foo 1", "1.5"]) {
-			let calls = 0;
-			const fetch = async () => (calls++, limited(header));
-			const out = await attempt(() => callExaMcp("t", {}, undefined, fetch, async () => { throw new Error("slept"); }));
-			results.push({ ...out, calls });
-		}
-		console.log(JSON.stringify(results));
-	`);
-	for (const item of r) assert.deepEqual(item, { error: RATE, calls: 1 });
+test("an already aborted MCP request never reaches fetch", async (t) => {
+	const fetch = t.mock.fn(async () => limited("1"));
+	await assert.rejects(callExaMcp("t", {}, AbortSignal.abort(), fetch), { message: "Request aborted" });
+	assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("_meta rate-limit flag on HTTP 200 yields the rate-limit error", () => {
-	const r = run(`
-		const fetch = async () => new Response(JSON.stringify({ result: { _meta: { "ai.exa/rateLimited": true }, content: [{ type: "text", text: "Title: x\\nURL: https://a.example" }] } }), { status: 200 });
-		console.log(JSON.stringify(await attempt(() => callExaMcp("t", {}, undefined, fetch))));
-	`);
-	assert.equal(r.error, RATE);
+test("aborting during the Retry-After wait rejects promptly", async (t) => {
+	const controller = new AbortController();
+	let waiting = false;
+	const fetch = t.mock.fn(async () => {
+		// The buffered response drains in microtasks before the next event-loop turn.
+		setImmediate(() => {
+			waiting = getEventListeners(controller.signal, "abort").length > 0;
+			controller.abort();
+		});
+		return limited("5");
+	});
+	const start = Date.now();
+	await assert.rejects(callExaMcp("t", {}, controller.signal, fetch), { message: "Aborted" });
+	assert.ok(waiting);
+	assert.equal(fetch.mock.callCount(), 1);
+	assert.ok(Date.now() - start < 2000);
 });
 
-test("aborting during the Retry-After wait rejects promptly", () => {
-	const r = run(`
-		const controller = new AbortController();
-		const fetch = async () => limited("5");
-		setTimeout(() => controller.abort(), 50);
-		const start = Date.now();
-		const out = await attempt(() => callExaMcp("t", {}, controller.signal, fetch));
-		console.log(JSON.stringify({ ...out, elapsed: Date.now() - start }));
-	`);
-	assert.match(r.error, /abort/i);
-	assert.ok(r.elapsed < 2000);
-});
-
-test("budget exhaustion during retries surfaces the budget error", () => {
-	const r = run(`
-		for (let i = 0; i < 5; i++) { const { consumeRequestOperation } = await import(${JSON.stringify(budgetUrl)}); consumeRequestOperation(); }
-		const fetch = async () => limited("1");
-		const out = await attempt(() => callExaMcp("t", {}, undefined, fetch, async () => {}));
-		console.log(JSON.stringify(out));
-	`);
-	assert.ok(r.error && r.error !== RATE, r.error);
+test("budget exhaustion during retries surfaces the budget error", async (t) => {
+	for (let i = 0; i < 5; i++) consumeRequestOperation();
+	const fetch = t.mock.fn(async () => limited("1"));
+	const sleep = t.mock.fn(async () => {});
+	await assert.rejects(callExaMcp("t", {}, undefined, fetch, sleep), {
+		message: "Request operation budget exhausted (6 operations per run)",
+	});
+	assert.equal(fetch.mock.callCount(), 1);
+	assert.equal(sleep.mock.callCount(), 1);
+	assert.equal(remainingRequestOperations(), 0);
 });

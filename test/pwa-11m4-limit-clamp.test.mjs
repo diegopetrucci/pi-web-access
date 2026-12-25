@@ -1,38 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { afterEach, test } from "node:test";
+import { profile } from "../test-support/profile.mjs";
+import { test } from "node:test";
 
-import { clearResults, storeResult } from "../storage.ts";
-import registerRuntime from "../web-tools.ts";
-
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-
-async function profile(settings = {}) {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-11m4-"));
-	await mkdir(join(root, "extensions", "pi-web-access"), { recursive: true });
-	await writeFile(join(root, "extensions", "pi-web-access", "settings.json"), JSON.stringify(settings));
-	process.env.PI_CODING_AGENT_DIR = root;
-}
-
-function runtime() {
-	const tools = new Map();
-	registerRuntime({
-		registerTool(definition) { tools.set(definition.name, definition); },
-		on() {},
-		appendEntry() {},
-		sendMessage() {},
-	});
-	return tools.get("get_search_content");
-}
-
-function text(result) {
-	return result.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
-}
+import { storeResult } from "../storage.ts";
+import { runtime, text } from "../test-support/runtime.mjs";
 
 /** Store one search query and one fetched URL, each long enough to paginate. */
-function storeLongResults({ searchId = "stored-search", fetchId = "stored-fetch" } = {}) {
+function storeLongResults() {
+	const searchId = "stored-search";
+	const fetchId = "stored-fetch";
 	const source = Array.from({ length: 1_200 }, (_, index) => `line-${index} ${"content ".repeat(20)}`).join("\n");
 	storeResult(searchId, {
 		id: searchId,
@@ -52,15 +28,9 @@ function storeLongResults({ searchId = "stored-search", fetchId = "stored-fetch"
 	];
 }
 
-afterEach(() => {
-	clearResults();
-	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-});
-
 test("get_search_content clamps an over-max limit to the configured maximum for both branches", async () => {
 	await profile();
-	const getContent = runtime();
+	const getContent = runtime().tools.get("get_search_content");
 	for (const { branch, args } of storeLongResults()) {
 		const result = await getContent.execute("call", { ...args, limit: 20_000 });
 		assert.equal(result.details.error, undefined, `${branch} should serve the clamped page`);
@@ -76,7 +46,7 @@ test("get_search_content clamps an over-max limit to the configured maximum for 
 
 test("get_search_content clamps relative to a raised configured maximum", async () => {
 	await profile({ maxInlineContentChars: 20_000 });
-	const getContent = runtime();
+	const getContent = runtime().tools.get("get_search_content");
 	for (const { branch, args } of storeLongResults()) {
 		const result = await getContent.execute("call", { ...args, limit: 25_000 });
 		assert.equal(result.details.limit, 20_000, `${branch} clamps to the raised setting`);
@@ -88,7 +58,7 @@ test("get_search_content clamps relative to a raised configured maximum", async 
 
 test("get_search_content leaves in-range limits unchanged for both branches", async () => {
 	await profile();
-	const getContent = runtime();
+	const getContent = runtime().tools.get("get_search_content");
 	for (const { branch, args } of storeLongResults()) {
 		const result = await getContent.execute("call", { ...args, limit: 2_000 });
 		assert.equal(result.details.error, undefined);
@@ -102,7 +72,7 @@ test("get_search_content leaves in-range limits unchanged for both branches", as
 
 test("get_search_content rejects below-min and non-integer limits and states the allowed range", async () => {
 	await profile();
-	const getContent = runtime();
+	const getContent = runtime().tools.get("get_search_content");
 	for (const { branch, args } of storeLongResults()) {
 		for (const limit of [511, 1_024.5, "13000"]) {
 			const result = await getContent.execute("call", { ...args, limit });
@@ -116,7 +86,7 @@ test("get_search_content rejects below-min and non-integer limits and states the
 
 test("get_search_content error text reflects a 512 configured maximum", async () => {
 	await profile({ maxInlineContentChars: 512 });
-	const getContent = runtime();
+	const getContent = runtime().tools.get("get_search_content");
 	for (const { branch, args } of storeLongResults()) {
 		const rejected = await getContent.execute("call", { ...args, limit: 511 });
 		assert.match(text(rejected), /allowed 512-512/, `${branch} error matches the configured range`);

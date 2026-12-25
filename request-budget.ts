@@ -19,7 +19,6 @@ export function resetRequestOperations(): void {
 	remainingOperations = MAX_REQUEST_OPERATIONS;
 }
 
-// Short aliases keep the integration seam explicit without adding another budget.
 export const consumeOperation = consumeRequestOperation;
 export const getRemainingOperations = remainingRequestOperations;
 export const resetRequestBudget = resetRequestOperations;

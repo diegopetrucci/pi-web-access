@@ -1,3 +1,5 @@
+import { safeTruncate } from "./text-bounds.ts";
+
 export interface RSCExtractResult {
 	title: string;
 	content: string;
@@ -6,18 +8,15 @@ export interface RSCExtractResult {
 const MAX_RSC_SCRIPTS = 64;
 const MAX_RSC_CHUNKS = 256;
 const MAX_RSC_CHUNK_CHARS = 512_000;
+const MAX_RSC_TOTAL_CHUNK_CHARS = MAX_RSC_CHUNK_CHARS * 8;
 const MAX_RSC_CHARS = 1_000_000;
 const MAX_RSC_RENDER_NODES = 100_000;
 const MAX_RSC_RECURSION_DEPTH = 128;
 const RSC_SCRIPT = /<script\b[^>]*>\s*self\.__next_f\.push\(\s*\[\s*1\s*,\s*("(?:\\.|[^"\\])*")\s*\]\s*\)\s*<\/script>/gi;
 const SKIP_TAGS = new Set(["script", "style", "svg", "path", "circle", "link", "meta", "template", "button", "input", "nav", "footer", "aside"]);
 
-function cap(text: string): string {
-	return text.length > MAX_RSC_CHARS ? text.slice(0, MAX_RSC_CHARS) : text;
-}
-
 function clean(text: string): string {
-	return cap(text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim());
+	return text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function titleFromHtml(html: string): string {
@@ -41,7 +40,7 @@ function uniqueBlocks(text: string): string {
 	for (const rawBlock of blocks) {
 		const block = rawBlock.trim();
 		if (!block) continue;
-		const key = block.replace(/\s+/g, " ").slice(0, 300);
+		const key = block.replace(/\s+/g, " ");
 		if (seen.has(key)) continue;
 		seen.add(key);
 		unique.push(block);
@@ -60,19 +59,10 @@ interface RenderState {
 	refs: Set<string>;
 }
 
-interface RenderOutput {
-	chunks: string[];
-}
-
-function appendOutput(output: RenderOutput, state: RenderState, text: string): void {
+function appendOutput(output: string[], state: RenderState, text: string): void {
 	if (!text || state.budget.remainingOutput <= 0) return;
-	const length = Math.min(text.length, state.budget.remainingOutput);
-	output.chunks.push(length === text.length ? text : text.slice(0, length));
-	state.budget.remainingOutput -= length;
-}
-
-function outputText(output: RenderOutput): string {
-	return output.chunks.join("");
+	output.push(safeTruncate(text, state.budget.remainingOutput));
+	state.budget.remainingOutput = Math.max(0, state.budget.remainingOutput - text.length);
 }
 
 export function extractRSCContent(html: string): RSCExtractResult | null {
@@ -92,7 +82,6 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 		if (typeof scriptText !== "string" || scriptText.length > MAX_RSC_CHUNK_CHARS * 4) continue;
 
 		for (const line of scriptText.split("\n")) {
-			if (chunks.size >= MAX_RSC_CHUNKS && !line.startsWith("23:")) break;
 			const colon = line.indexOf(":");
 			if (colon <= 0 || colon > 8) continue;
 			const id = line.slice(0, colon).toLowerCase();
@@ -101,8 +90,17 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 			if (!payload || payload.length > MAX_RSC_CHUNK_CHARS) continue;
 			const previous = chunks.get(id);
 			if (previous && previous.length >= payload.length) continue;
-			if (!previous && totalChunkChars + payload.length > MAX_RSC_CHUNK_CHARS * 8) continue;
-			totalChunkChars += payload.length - (previous?.length || 0);
+			let nextTotal = totalChunkChars + payload.length - (previous?.length ?? 0);
+			// A late main chunk takes priority over the last fallback chunks.
+			if (id === "23" && !previous) {
+				for (const [key, value] of [...chunks].reverse()) {
+					if (chunks.size < MAX_RSC_CHUNKS && nextTotal <= MAX_RSC_TOTAL_CHUNK_CHARS) break;
+					chunks.delete(key);
+					nextTotal -= value.length;
+				}
+			}
+			if ((!previous && chunks.size >= MAX_RSC_CHUNKS) || nextTotal > MAX_RSC_TOTAL_CHUNK_CHARS) continue;
+			totalChunkChars = nextTotal;
 			chunks.set(id, payload);
 		}
 	}
@@ -127,7 +125,7 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 		}
 	};
 
-	const render = (node: unknown, state: RenderState, output: RenderOutput, code = false): void => {
+	const render = (node: unknown, state: RenderState, output: string[], code = false): void => {
 		if (state.budget.remainingOutput <= 0 || state.budget.remainingNodes <= 0) return;
 		state.budget.remainingNodes--;
 		if (state.budget.depth >= MAX_RSC_RECURSION_DEPTH) return;
@@ -203,9 +201,7 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 
 				if (/^h[1-6]$/.test(tag) || tag === "p" || tag === "article" || tag === "section" || tag === "main" || tag === "div" || tag === "blockquote") {
 					appendOutput(output, state, "\n\n");
-				} else if (tag === "br" || tag === "li") {
-					appendOutput(output, state, "\n");
-				} else if (tag === "ul" || tag === "ol") {
+				} else if (tag === "br" || tag === "li" || tag === "ul" || tag === "ol") {
 					appendOutput(output, state, "\n");
 				} else if (tag === "strong" || tag === "b") {
 					appendOutput(output, state, "**");
@@ -233,9 +229,9 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 		refs: new Set(),
 	};
 	const renderChunk = (value: unknown): string => {
-		const output: RenderOutput = { chunks: [] };
+		const output: string[] = [];
 		render(value, state, output);
-		return outputText(output);
+		return output.join("");
 	};
 
 	const title = titleFromHtml(html);
@@ -251,26 +247,13 @@ export function extractRSCContent(html: string): RSCExtractResult | null {
 		if (id === "23") continue;
 		const value = getChunk(id);
 		if (value === null) continue;
-		state.refs.clear();
 		const text = uniqueBlocks(renderChunk(value));
 		if (text.length <= 50 || /page was not found|\b404\b/i.test(text)) continue;
 		parts.push({ order: Number.parseInt(id, 16), text });
 	}
 	parts.sort((a, b) => a.order - b.order);
 
-	const combined: string[] = [];
-	let combinedLength = 0;
-	for (const part of parts) {
-		if (combinedLength >= MAX_RSC_CHARS) break;
-		if (combined.length > 0) {
-			combined.push("\n\n");
-			combinedLength += 2;
-		}
-		const remaining = MAX_RSC_CHARS - combinedLength;
-		const text = part.text.slice(0, remaining);
-		combined.push(text);
-		combinedLength += text.length;
-	}
-	const content = uniqueBlocks(combined.join(""));
+	const combined = parts.map((part) => part.text).join("\n\n");
+	const content = uniqueBlocks(safeTruncate(combined, MAX_RSC_CHARS));
 	return content.length > 100 ? { title, content } : null;
 }

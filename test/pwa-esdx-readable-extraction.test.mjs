@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
+import { profile } from "../test-support/profile.mjs";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { after, before, beforeEach, test } from "node:test";
+import { beforeEach, test } from "node:test";
 
 import { extractContent } from "../extract.ts";
 import { resetRequestOperations } from "../request-budget.ts";
@@ -15,18 +13,10 @@ const run = (html) => extractContent("https://example.com/p", undefined, {
 	fetch: async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } }),
 });
 
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-let agentDir;
-before(async () => {
-	agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-esdx-"));
-	process.env.PI_CODING_AGENT_DIR = agentDir;
+beforeEach(async () => {
+	await profile();
+	resetRequestOperations();
 });
-after(async () => {
-	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-	await rm(agentDir, { recursive: true, force: true });
-});
-beforeEach(() => resetRequestOperations());
 
 const shortBody = `<article><h1>Hello</h1><p>${"Short static page text. ".repeat(6)}</p></article>`;
 
@@ -49,11 +39,13 @@ test("short page with an executable script still errors", async () => {
 
 const para = (n, tag) => `<p>${tag} ${n}: ${"alpha beta gamma delta epsilon. ".repeat(5)}</p>`;
 
+// Readability keeps only the longest section of this guide (1,200 text characters).
+const guideSection = (topic, n) => `<div class="section"><h2>${topic}</h2><div class="field">${Array.from({ length: n }, (_, i) => `<p>${topic} part ${i + 1}: range, charging speed, and running costs all change with this choice, so compare them before you buy.</p>`).join("")}</div></div>`;
+const guide = [guideSection("Battery size", 4), guideSection("Charging at home", 4), guideSection("Financing", 10), guideSection("Public charging", 4), guideSection("Insurance", 4)].join("");
+const guidePage = page(`<main><div class="guide">${guide}</div></main>`);
+
 test("Defuddle replaces a partial Readability result", async () => {
-	// Readability keeps only the longest section of this guide.
-	const section = (topic, n) => `<div class="section"><h2>${topic}</h2><div class="field">${Array.from({ length: n }, (_, i) => `<p>${topic} part ${i + 1}: range, charging speed, and running costs all change with this choice, so compare them before you buy.</p>`).join("")}</div></div>`;
-	const guide = [section("Battery size", 4), section("Charging at home", 4), section("Financing", 10), section("Public charging", 4), section("Insurance", 4)].join("");
-	const result = await run(page(`<main><div class="guide">${guide}</div></main>`));
+	const result = await run(guidePage);
 	assert.equal(result.error, null);
 	for (const topic of ["Battery size", "Charging at home", "Financing", "Public charging", "Insurance"]) {
 		assert.match(result.content, new RegExp(`${topic} part 4:`));
@@ -67,28 +59,34 @@ test("ordinary article keeps the Readability result", async () => {
 	assert.match(result.content, /Para 11:/);
 });
 
-test("partial page keeps Readability when Defuddle is not clearly better", async () => {
-	const section = (tag, count) => `<div class="s"><h2>${tag}</h2><div>${Array.from({ length: count }, (_, i) => para(i, tag)).join("")}</div></div>`;
-	const body = `<main>${section("One", 3)}${section("Two", 3)}${section("Three", 12)}${section("Four", 3)}${section("Five", 3)}</main>`;
-	const result = await run(page(body));
-	assert.equal(result.error, null);
-	assert.match(result.content, /Three 11:/);
-});
-
-test("partial page keeps Readability when Defuddle is not 1.5x better, and malformed JSON-LD does not leak", async () => {
+test("exactly half of the visible text skips the Defuddle retry, even with malformed JSON-LD", () => {
 	const section = (tag, count) => `<div class="s"><h2>${tag}</h2><div>${Array.from({ length: count }, (_, i) => para(i, tag)).join("")}</div></div>`;
 	const body = `<main>${section("One", 3)}${section("Two", 3)}${section("Three", 12)}${section("Four", 3)}${section("Five", 3)}</main><script type="application/ld+json">{bad</script>`;
-	const result = await run(page(body));
+	const result = runWithDefuddleStub({ html: page(body), expectedCalls: 0 });
 	assert.equal(result.error, null);
 	assert.match(result.content, /Three 11:/);
 	assert.doesNotMatch(result.content, /One 0:/);
 	assert.doesNotMatch(JSON.stringify(result), /Defuddle|SyntaxError|position 1/);
 });
 
-// Real Defuddle failure: a child process redirects `defuddle/node` to a throwing stub.
-function runWithDefuddleStub(abortCaller) {
+test("a Defuddle retry must recover at least 1.5 times as much text", () => {
+	const below = runWithDefuddleStub({ length: 1799 });
+	assert.equal(below.error, null);
+	assert.match(below.content, /Financing part 10:/);
+	const at = runWithDefuddleStub({ length: 1800 });
+	assert.equal(at.error, null);
+	assert.equal(at.content, "x".repeat(1800));
+});
+
+function runWithDefuddleStub({ html = guidePage, expectedCalls = 1, length = 0, abortCaller = false, expire = false } = {}) {
 	const extractUrl = new URL("../extract.ts", import.meta.url).href;
-	const stub = `export async function Defuddle() { ${abortCaller ? "globalThis.__abort();" : ""} throw new Error("STUB_DEFUDDLE_BOOM"); }`;
+	const stub = `export async function Defuddle() {
+		globalThis.__calls++;
+		if (${abortCaller}) globalThis.__abort();
+		if (${expire}) Date.now = () => Number.MAX_SAFE_INTEGER;
+		if (${length}) return { content: "x".repeat(${length}) };
+		throw new Error("STUB_DEFUDDLE_BOOM");
+	}`;
 	const child = spawnSync(process.execPath, ["--input-type=module"], {
 		encoding: "utf8",
 		input: `
@@ -101,25 +99,25 @@ function runWithDefuddleStub(abortCaller) {
 					return nextResolve(specifier, context);
 				},
 			});
-			process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(process.cwd())};
 			const { extractContent } = await import(${JSON.stringify(extractUrl)});
-			const section = (t, n) => '<div class="section"><h2>' + t + '</h2><div class="field">' + Array.from({ length: n }, (_, i) => "<p>" + t + " part " + (i + 1) + ": range, charging speed, and running costs all change with this choice, so compare them before you buy.</p>").join("") + "</div></div>";
-			const body = '<main><div class="guide">' + [section("Battery size", 4), section("Charging at home", 4), section("Financing", 10), section("Public charging", 4), section("Insurance", 4)].join("") + "</div></main>";
 			const ac = new AbortController();
+			globalThis.__calls = 0;
 			globalThis.__abort = () => ac.abort();
 			const result = await extractContent("https://example.com/p", ac.signal, {
 				lookup: async () => [{ address: "93.184.216.34", family: 4 }],
-				fetch: async () => new Response("<html><head><title>T</title></head><body>" + body + "</body></html>", { headers: { "content-type": "text/html" } }),
+				fetch: async () => new Response(${JSON.stringify(html)}, { headers: { "content-type": "text/html" } }),
 			});
-			console.log(JSON.stringify(result));
+			console.log(JSON.stringify({ result, calls: globalThis.__calls }));
 		`,
 	});
 	assert.equal(child.status, 0, child.stderr);
-	return JSON.parse(child.stdout.trim().split("\n").pop());
+	const { result, calls } = JSON.parse(child.stdout.trim().split("\n").pop());
+	assert.equal(calls, expectedCalls);
+	return result;
 }
 
 test("a Defuddle failure on the partial-page path keeps the Readability result", () => {
-	const result = runWithDefuddleStub(false);
+	const result = runWithDefuddleStub();
 	assert.equal(result.error, null);
 	assert.match(result.content, /Financing part 10:/);
 	assert.doesNotMatch(result.content, /Battery size part/);
@@ -127,8 +125,14 @@ test("a Defuddle failure on the partial-page path keeps the Readability result",
 });
 
 test("a caller abort during the Defuddle retry still propagates", () => {
-	const result = runWithDefuddleStub(true);
-	assert.ok(result.error);
+	const result = runWithDefuddleStub({ abortCaller: true });
+	assert.equal(result.error, "Aborted");
 	assert.equal(result.content, "");
 	assert.doesNotMatch(JSON.stringify(result), /STUB_DEFUDDLE_BOOM/);
+});
+
+test("a failing synchronous Defuddle retry cannot hide the elapsed extraction deadline", () => {
+	const result = runWithDefuddleStub({ expire: true });
+	assert.equal(result.error, "The operation was aborted.");
+	assert.equal(result.content, "");
 });

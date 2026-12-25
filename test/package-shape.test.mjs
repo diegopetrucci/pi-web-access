@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const releaseWorkflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+
+const releaseSteps = releaseWorkflow.split(/^      - /m).slice(1);
+const preflight = releaseSteps.findIndex((step) => step.includes("TARGET_REF: ${{ inputs.ref }}"));
 
 const EXPECTED_ALLOWLIST = [
 	"activity.ts",
@@ -18,7 +23,9 @@ const EXPECTED_ALLOWLIST = [
 	"settings.ts",
 	"ssrf-protection.ts",
 	"storage.ts",
+	"text-bounds.ts",
 	"tool-arguments.ts",
+	"tool-definitions.ts",
 	"web-tools.ts",
 	"README.md",
 	"CHANGELOG.md",
@@ -43,45 +50,63 @@ function npmPackDryRun() {
 	return JSON.parse(result.stdout.slice(jsonStart));
 }
 
-test("trusted publishing requires an explicit matching tag and checked-out commit", () => {
+test("release checks out the required tag, audits, verifies the package and runs preflight before publishing", () => {
 	assert.match(releaseWorkflow, /ref:\n\s+description: Release tag/);
 	assert.match(releaseWorkflow, /ref:\n\s+description:[\s\S]*?\n\s+required: true/);
 	assert.doesNotMatch(releaseWorkflow, /default:\s*main/);
-	assert.match(releaseWorkflow, /EXPECTED_REF="tlh-v\$\{PACKAGE_VERSION\}"/);
-	assert.match(releaseWorkflow, /TARGET_REF.*EXPECTED_REF/);
-	assert.ok(releaseWorkflow.includes("ref: refs/tags/${{ inputs.ref }}"));
-	assert.ok(releaseWorkflow.includes('TAG_REF="refs/tags/${TARGET_REF}"'));
-	assert.ok(releaseWorkflow.includes('git show-ref --verify --quiet "${TAG_REF}"'));
-	assert.ok(releaseWorkflow.includes('TAG_COMMIT="$(git rev-parse --verify "${TAG_REF}^{commit}")"'));
-	assert.ok(releaseWorkflow.includes('HEAD_COMMIT="$(git rev-parse --verify HEAD)"'));
-	assert.ok(releaseWorkflow.includes('if [[ "${TAG_COMMIT}" != "${HEAD_COMMIT}" ]]'));
-
-	const checkout = releaseWorkflow.indexOf("ref: refs/tags/${{ inputs.ref }}");
-	const tagIdentityCheck = releaseWorkflow.indexOf('git show-ref --verify --quiet "${TAG_REF}"');
-	const tagCommit = releaseWorkflow.indexOf('TAG_COMMIT="$(git rev-parse --verify "${TAG_REF}^{commit}")"');
-	const headCommit = releaseWorkflow.indexOf('HEAD_COMMIT="$(git rev-parse --verify HEAD)"');
-	const identityCompare = releaseWorkflow.indexOf('if [[ "${TAG_COMMIT}" != "${HEAD_COMMIT}" ]]');
-	const publish = releaseWorkflow.indexOf("run: npm publish");
-	assert.ok(checkout < tagIdentityCheck);
-	assert.ok(tagIdentityCheck < tagCommit);
-	assert.ok(tagCommit < headCommit);
-	assert.ok(headCommit < identityCompare);
-	assert.ok(identityCompare < publish);
-});
-
-test("release audits runtime dependencies before package verification and publish", () => {
 	assert.equal(packageJson.scripts["audit:runtime"], "npm audit --omit=dev");
-	const audit = releaseWorkflow.indexOf("run: npm run audit:runtime");
-	const packageCheck = releaseWorkflow.indexOf("run: npm run package:check");
-	const publish = releaseWorkflow.indexOf("run: npm publish");
-	assert.notEqual(audit, -1);
-	assert.notEqual(packageCheck, -1);
-	assert.notEqual(publish, -1);
+
+	const checkout = releaseSteps.findIndex((step) => step.includes("ref: refs/tags/${{ inputs.ref }}"));
+	const audit = releaseSteps.findIndex((step) => step.includes("run: npm run audit:runtime"));
+	const packageCheck = releaseSteps.findIndex((step) => step.includes("run: npm run package:check"));
+	const publish = releaseSteps.findIndex((step) => step.includes("run: npm publish"));
+	assert.ok(checkout >= 0);
+	assert.ok(checkout < audit);
 	assert.ok(audit < packageCheck);
-	assert.ok(audit < publish);
+	assert.ok(packageCheck < preflight);
+	assert.ok(preflight < publish);
 });
 
-test("the install command, release tag and downstream pin match the manifest", () => {
+test("release preflight accepts only an unpublished version tagged at the checked-out commit", (t) => {
+	const step = releaseSteps[preflight];
+	assert.match(step, /^        shell: bash$/m);
+	const [, script] = step.split("run: |\n");
+	assert.doesNotMatch(script, /\bnpm\s+publish\b/);
+
+	const cwd = mkdtempSync(join(tmpdir(), "pi-web-access-release-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	const env = { HOME: cwd, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" };
+	const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], { cwd, env });
+	const version = "1.2.3";
+	const tag = `tlh-v${version}`;
+	writeFileSync(join(cwd, "package.json"), JSON.stringify({ name: packageJson.name, version }));
+
+	function check(ref, expectedError, published = false) {
+		const npmStub = 'npm() { [[ "$*" == "view $PACKAGE_SPEC version" ]] || exit 2; [[ "$PUBLISHED" == true ]]; }';
+		const result = spawnSync("bash", ["-c", `${npmStub}\n${script}`], {
+			cwd,
+			env: { ...env, TARGET_REF: ref, PACKAGE_SPEC: `${packageJson.name}@${version}`, PUBLISHED: String(published) },
+			encoding: "utf8",
+		});
+		assert.ifError(result.error);
+		assert.equal(result.status, expectedError ? 1 : 0, result.stdout + result.stderr);
+		if (expectedError) assert.match(result.stdout, expectedError);
+	}
+
+	git("init", "--quiet");
+	git("commit", "--allow-empty", "-m", "Release");
+	git("branch", tag);
+	check(tag, /Missing release tag/);
+	git("tag", "tlh-v1.2.4");
+	check("tlh-v1.2.4", /Invalid release ref/);
+	git("tag", "-a", tag, "-m", "Release");
+	check(tag);
+	check(tag, /Version already published/, true);
+	git("commit", "--allow-empty", "-m", "Next commit");
+	check(tag, /Release tag mismatch/);
+});
+
+test("README install command and release handoff match the package manifest", () => {
 	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
 	const handoff = readme.split("## Release handoff")[1];
 	const target = `${packageJson.name}@${packageJson.version}`;
