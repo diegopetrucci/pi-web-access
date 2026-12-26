@@ -13,7 +13,7 @@ for (const [name, entry] of [
 		outfile: `dist/${name}.cjs`,
 		bundle: true,
 		platform: "node",
-		target: "node22",
+		target: "node24",
 		metafile: true,
 		external: ["canvas", "turndown", "temml", "mathml-to-latex", "./linkedom.cjs"],
 		alias: name === "defuddle" ? { linkedom: "./linkedom.cjs" } : {},

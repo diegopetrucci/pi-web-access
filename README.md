@@ -6,7 +6,7 @@ Only Exa search and bounded local URL extraction are included. The package regis
 
 ## Install
 
-Use stable Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.15.1+ (26.x)**. Other release lines and prereleases are unsupported. If you use Node 26, upgrade the host and restart Pi before using web access.
+Use stable Node.js **24.24.0+ (24.x) or 26.15.1+ (26.x)**. Other release lines and prereleases are unsupported. After upgrading Node, restart Pi before using web access.
 
 Keep the host patched independently of the extension. Use this command to install the extension in a compatible isolated profile.
 
